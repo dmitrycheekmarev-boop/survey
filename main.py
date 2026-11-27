@@ -91,11 +91,13 @@ from models import (
     AttemptScaleResult,
     AttemptStatus,
     AuditLog,
+    KeywordScore,
     ManualAnswerScore,
     OptionScore,
     Permission,
     ProgressStatus,
     Question,
+    QuestionKeyword,
     QuestionType,
     Role,
     Scale,
@@ -520,6 +522,7 @@ class QuestionCreate(BaseModel):
     order_num: Optional[int] = None
     is_required: bool = True
     options: list[AnswerOptionIn] = Field(default_factory=list)
+    keywords: Optional[list[dict]] = Field(default=None, description="Keywords for open_text auto-check: [{raw_value, scores: {scale_id: score}}]")
 
 
 class AnswerOptionUpdate(BaseModel):
@@ -1811,6 +1814,12 @@ def get_version(
 
     # Студенты не должны видеть правильные ответы (is_correct) и ключи (scores)
     include_keys = not user.has_role(ROLE_STUDENT)
+
+    # DEBUG: check scale ordering
+    print(f"DEBUG get_version: version_id={version_id}")
+    for s in version.scales:
+        print(f"DEBUG get_version: scale {s.id} ({s.name}) order_num={s.order_num}")
+
     return version_detail_to_dict(version, include_keys=include_keys)
 
 @app.post("/api/tests/{test_id}/clear-attempts", tags=["tests"])
@@ -2028,11 +2037,16 @@ def reorder_scales(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Дублирующиеся номера порядка")
     
     # Update order_num for each scale
+    print(f"DEBUG reorder: payload={payload}")
     for item in payload:
         scale = next(s for s in scales if s.id == item.id)
+        print(f"DEBUG reorder: scale {scale.id} ({scale.name}) order_num {scale.order_num} -> {item.order_num}")
         scale.order_num = item.order_num
     
     db.flush()
+    # Verify after flush
+    for s in scales:
+        print(f"DEBUG after flush: scale {s.id} order_num={s.order_num}")
     log_action(db, user_id=user.id, action="reorder", entity_type="scale", entity_id=version.id,
                details={"scale_ids": scale_ids})
     db.commit()
@@ -2091,6 +2105,22 @@ def create_question(
     db.add(question)
     db.flush()
 
+    # Save keywords for open_text questions
+    if payload.question_type == QuestionType.OPEN_TEXT and payload.keywords:
+        for kw_in in payload.keywords:
+            keyword = QuestionKeyword(
+            question_id=question.id,
+            raw_value=kw_in.get("raw_value"),
+        )
+        db.add(keyword)
+        db.flush()
+        for scale_id, score in kw_in.get('scores', {}).items():
+                    scale_id = int(scale_id)
+                    if scale_id not in valid_scale_ids:
+                        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                                            detail=f"Шкала {scale_id} не принадлежит версии теста")
+                    db.add(KeywordScore(keyword_id=keyword.id, scale_id=scale_id, score=Decimal(str(score))))
+
     for idx, opt_in in enumerate(payload.options, start=1):
         option = AnswerOption(
             question_id=question.id,
@@ -2102,6 +2132,7 @@ def create_question(
         db.add(option)
         db.flush()
         for scale_id, score in opt_in.scores.items():
+            scale_id = int(scale_id)
             if scale_id not in valid_scale_ids:
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                                     detail=f"Шкала {scale_id} не принадлежит версии теста")
@@ -2177,9 +2208,30 @@ def update_question(
 
     # --- варианты ответа ---
     if payload.options is not None:
-        _sync_question_options(db, question, payload.options, valid_scale_ids)
+            _sync_question_options(db, question, payload.options, valid_scale_ids)
 
-    db.flush()
+    # --- ключевые слова для open_text ---
+    if payload.keywords is not None:
+        # Удаляем старые ключевые слова
+        for kw in question.keywords:
+            db.delete(kw)
+        db.flush()
+        # Создаём новые
+        if question.question_type == QuestionType.OPEN_TEXT.value and payload.keywords:
+            for kw_in in payload.keywords:
+                keyword = QuestionKeyword(
+                    question_id=question.id,
+                    raw_value=kw_in.get("raw_value"),
+                )
+                db.add(keyword)
+                db.flush()
+                for scale_id, score in kw_in.get("scores", {}).items():
+                    if scale_id not in valid_scale_ids:
+                        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                                            detail=f"Шкала {scale_id} не принадлежит версии теста")
+                    db.add(KeywordScore(keyword_id=keyword.id, scale_id=scale_id, score=Decimal(str(score))))
+
+        db.flush()
     log_action(db, user_id=user.id, action="update", entity_type="question", entity_id=question.id,
                details={"version_id": version.id, "code": question.code})
     db.commit()
@@ -3243,6 +3295,12 @@ def page_results(attempt_id: int, request: Request, db: Session = Depends(get_db
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Попытка не найдена")
     if attempt.user_id != user.id and not (user.is_admin or user.is_methodist):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Нет доступа к попытке")
+    
+    # DEBUG: check scale ordering
+    print(f"DEBUG page_results: attempt_id={attempt_id}")
+    for r in attempt.scale_results:
+        print(f"DEBUG page_results: scale {r.scale.id} ({r.scale.name}) order_num={r.scale.order_num} raw_score={r.raw_score}")
+    
     return render(request, "results.html", user=user, active="results", attempt=attempt)
 
 

@@ -122,14 +122,26 @@ async function saveTestTitle() {
             </div>
 
             <div id="options-block">
-                <div class="flex items-center justify-between mb-1">
-                    <span class="text-xs text-gray-500">Варианты ответа и баллы по шкалам</span>
-                    <button onclick="addOptionRow()" class="text-xs text-blue-600 hover:underline">+ вариант</button>
-                </div>
-                <div id="options-list"></div>
-            </div>
+                            <div class="flex items-center justify-between mb-1">
+                                <span class="text-xs text-gray-500">Варианты ответа и баллы по шкалам</span>
+                                <button onclick="addOptionRow()" class="text-xs text-blue-600 hover:underline">+ вариант</button>
+                            </div>
+                            <div id="options-list"></div>
+                        </div>
 
-            <button onclick="addQuestion()" class="mt-2 bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 rounded text-sm">Добавить вопрос</button>
+                        <!-- Ключевые слова для открытого ответа (auto-check) -->
+                        <div id="keywords-block" style="display: none;">
+                            <div class="border-t pt-4 mt-4">
+                                <div class="flex items-center justify-between mb-2">
+                                    <span class="text-sm font-medium text-gray-700">Ключевые слова для автопроверки</span>
+                                    <button onclick="addKeywordRow()" class="text-xs text-blue-600 hover:underline">+ ключевое слово</button>
+                                </div>
+                                <div id="keywords-list"></div>
+                                <p class="text-xs text-gray-500 mt-1">Для каждого ключевого слова укажите слово (raw_value) и баллы по шкалам.</p>
+                            </div>
+                        </div>
+
+                        <button onclick="addQuestion()" class="mt-2 bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 rounded text-sm">Добавить вопрос</button>
         </div>
     </div>
 </div>
@@ -361,6 +373,12 @@ function editQuestion(qid) {
         + '<button type="button" class="text-xs text-blue-600 hover:underline" onclick="addOptionRow(null, document.getElementById(\'eq-options-' + q.id + '\').querySelector(\'.eq-options-list\'))">+ вариант</button></div>'
         + '<div class="eq-options-list"></div>'
         + '</div>'
+        + '<div id="eq-keywords-' + q.id + '" class="' + (q.question_type !== 'open_text' ? 'hidden' : '') + '">'
+        + '<div class="border-t pt-2 mt-2">'
+        + '<div class="flex items-center justify-between mb-1"><span class="text-xs font-medium text-gray-700">Ключевые слова для автопроверки</span>'
+        + '<button type="button" class="text-xs text-blue-600 hover:underline" onclick="addKeywordRow(null, document.getElementById(\'eq-keywords-list-' + q.id + '\'))">+ ключевое слово</button></div>'
+        + '<div id="eq-keywords-list-' + q.id + '" class="eq-keywords-list"></div>'
+        + '</div>'
         + '<div class="flex gap-2">'
         + '<button onclick="saveQuestion(' + q.id + ')" class="bg-blue-600 text-white px-3 py-1.5 rounded text-sm">Сохранить</button>'
         + '<button onclick="loadVersion(currentVersion.id)" class="border px-3 py-1.5 rounded text-sm">Отмена</button>'
@@ -369,12 +387,17 @@ function editQuestion(qid) {
     if (q.question_type !== 'open_text') {
         const list = card.querySelector('.eq-options-list');
         (q.options || []).forEach(function (o) { addOptionRow(o, list); });
+    } else {
+        const list = card.querySelector('.eq-keywords-list');
+        (q.keywords || []).forEach(function (k) { addKeywordRow(k, list); });
     }
 }
 
 function toggleEditOptions(qid) {
     const type = document.getElementById('eq-type-' + qid).value;
-    document.getElementById('eq-options-' + qid).classList.toggle('hidden', type === 'open_text');
+    const isOpen = type === 'open_text';
+    document.getElementById('eq-options-' + qid).classList.toggle('hidden', isOpen);
+    document.getElementById('eq-keywords-' + qid).classList.toggle('hidden', !isOpen);
 }
 
 async function saveQuestion(qid) {
@@ -385,6 +408,7 @@ async function saveQuestion(qid) {
     const payload = { text: text, question_type: type, is_required: isRequired };
     if (type === 'open_text') {
         payload.options = [];
+        payload.keywords = collectKeywords(document.getElementById('eq-keywords-' + qid).querySelector('.eq-keywords-list'));
     } else {
         const cont = document.getElementById('eq-options-' + qid);
         payload.options = collectOptions(cont.querySelector('.eq-options-list'));
@@ -423,9 +447,42 @@ function addOptionRow(opt, container) {
     list.appendChild(row);
 }
 
+function addKeywordRow(kw, container) {
+    kw = kw || {};
+    const list = container || document.getElementById('keywords-list');
+    if (!list) return;
+    const row = document.createElement('div');
+    row.className = 'keyword-row flex flex-wrap items-center gap-2 border rounded p-2 mb-2';
+    if (kw.id) row.setAttribute('data-keyword-id', kw.id);
+    row.innerHTML =
+        '<input class="kw-text flex-1 min-w-32 border rounded px-2 py-1 text-sm" placeholder="ключевое слово (raw_value)" value="' + attr(kw.raw_value) + '">'
+        + '<div class="flex flex-wrap gap-2">' + scoreInputsHtml(kw.scores) + '</div>'
+        + '<button type="button" class="text-red-500 px-1" onclick="this.closest(\'.keyword-row\').remove()">×</button>';
+    list.appendChild(row);
+}
+
+function collectKeywords(container) {
+    const rows = container ? container.querySelectorAll('.keyword-row') : document.querySelectorAll('#keywords-list .keyword-row');
+    return [...rows].map(function (row) {
+        const scores = {};
+        row.querySelectorAll('.opt-score').forEach(function (inp) {
+            const v = inp.value.trim();
+            if (v !== '') scores[inp.getAttribute('data-scale-id')] = parseFloat(v);
+        });
+        const kid = row.getAttribute('data-keyword-id');
+        const item = {
+            raw_value: row.querySelector('.kw-text').value.trim(),
+            scores: scores
+        };
+        if (kid) item.id = parseInt(kid, 10);
+        return item;
+    }).filter(function (k) { return k.raw_value; });
+}
+
 function toggleOptions() {
     const isOpen = document.getElementById('q-type').value === 'open_text';
     document.getElementById('options-block').style.display = isOpen ? 'none' : 'block';
+    document.getElementById('keywords-block').style.display = isOpen ? 'block' : 'none';
 }
 
 function collectOptions(container) {
@@ -459,7 +516,8 @@ async function addQuestion() {
         code: code,
         text: text,
         question_type: type,
-        options: type === 'open_text' ? [] : collectOptions()
+        options: type === 'open_text' ? [] : collectOptions(),
+        keywords: type === 'open_text' ? collectKeywords() : undefined
     };
     try {
         await api('POST', '/api/versions/' + currentVersion.id + '/questions', payload);
@@ -467,7 +525,9 @@ async function addQuestion() {
         document.getElementById('q-code').value = '';
         document.getElementById('q-text').value = '';
         document.getElementById('options-list').innerHTML = '';
+        document.getElementById('keywords-list').innerHTML = '';
         if (type !== 'open_text') addOptionRow();
+        else addKeywordRow();
         await loadVersion(currentVersion.id);
     } catch (e) { toast(e.message, 'error'); }
 }

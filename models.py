@@ -791,6 +791,39 @@ class ScaleDependency(Base):
         return f"<ScaleDependency {self.operation}{self.component_scale_id} k={self.coefficient}>"
 
 
+def __repr__(self) -> str:
+        return f"<Question #{self.order_num} {self.code} {self.question_type}>"
+
+
+class QuestionKeyword(Base):
+    """`question_keywords` — ключевые слова для автопроверки открытого ответа."""
+
+    __tablename__ = "question_keywords"
+
+    id = Column(BIGINT, primary_key=True, autoincrement=True)
+    question_id = Column(BIGINT, fk("questions.id", "CASCADE"), nullable=False)
+    raw_value = Column(String(500), nullable=False)
+
+    question: Question = relationship("Question", back_populates="keywords")
+    scores: list["KeywordScore"] = relationship(
+        "KeywordScore", back_populates="keyword", cascade="all, delete-orphan"
+    )
+
+
+class KeywordScore(Base):
+    """`keyword_scores` — баллы ключевого слова по шкалам."""
+
+    __tablename__ = "keyword_scores"
+
+    id = Column(BIGINT, primary_key=True, autoincrement=True)
+    keyword_id = Column(BIGINT, fk("question_keywords.id", "CASCADE"), nullable=False)
+    scale_id = Column(BIGINT, fk("scales.id", "CASCADE"), nullable=False)
+    score = Column(Numeric(10, 2), nullable=False, default=Decimal("0"))
+
+    keyword: QuestionKeyword = relationship("QuestionKeyword", back_populates="scores")
+    scale: Scale = relationship("Scale")
+
+
 class Question(Base):
     """`questions` — вопрос версии теста."""
 
@@ -813,6 +846,9 @@ class Question(Base):
     question_type = Column(String(30), nullable=False, default=QuestionType.SINGLE_CHOICE.value)
     is_required = Column(Boolean, nullable=False, default=True)
 
+    def __repr__(self) -> str:
+        return f"<Question #{self.order_num} {self.code} {self.question_type}>"
+
     # --- связи ---
     version: TestVersion = relationship("TestVersion", back_populates="questions")
     answer_options: list["AnswerOption"] = relationship(
@@ -820,6 +856,9 @@ class Question(Base):
         back_populates="question",
         cascade="all, delete-orphan",
         order_by="AnswerOption.order_num",
+    )
+    keywords: list["QuestionKeyword"] = relationship(
+        "QuestionKeyword", back_populates="question", cascade="all, delete-orphan"
     )
     attempt_answers: list["AttemptAnswer"] = relationship(
         "AttemptAnswer", back_populates="question", passive_deletes=True
