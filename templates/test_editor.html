@@ -424,7 +424,8 @@ function scoreInputsHtml(scores) {
     scores = scores || {};
     if (!currentVersion || !currentVersion.scales.length) return '';
     return currentVersion.scales.map(function (s) {
-        const val = (scores[s.id] !== undefined && scores[s.id] !== null) ? scores[s.id] : '';
+        const key = String(s.id);
+        const val = (scores[key] !== undefined && scores[key] !== null) ? scores[key] : '';
         return '<span class="text-xs text-gray-500 whitespace-nowrap">' + esc(s.code) + ': '
             + '<input type="number" step="0.01" data-scale-id="' + s.id + '" value="' + attr(val) + '" '
             + 'class="opt-score w-16 border rounded px-1 py-0.5 text-sm"></span>';

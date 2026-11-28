@@ -248,6 +248,18 @@ def question_to_dict(question: Question, with_options: bool = True, include_keys
     }
     if with_options:
         data["options"] = [option_to_dict(o, include_keys=include_keys) for o in question.answer_options]
+    # Include keywords for open_text questions
+    if question.question_type == "open_text":
+        print(f"DEBUG question_to_dict: question_id={question.id}, keywords count={len(question.keywords)}")
+        data["keywords"] = [
+            {
+                "id": kw.id,
+                "raw_value": kw.raw_value,
+                "scores": {ks.scale_id: float(ks.score) for ks in kw.scores}
+            }
+            for kw in question.keywords
+        ]
+        print(f"DEBUG question_to_dict: keywords={data['keywords']}")
     return data
 
 
@@ -2109,17 +2121,17 @@ def create_question(
     if payload.question_type == QuestionType.OPEN_TEXT and payload.keywords:
         for kw_in in payload.keywords:
             keyword = QuestionKeyword(
-            question_id=question.id,
-            raw_value=kw_in.get("raw_value"),
-        )
-        db.add(keyword)
-        db.flush()
-        for scale_id, score in kw_in.get('scores', {}).items():
-                    scale_id = int(scale_id)
-                    if scale_id not in valid_scale_ids:
-                        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
-                                            detail=f"Шкала {scale_id} не принадлежит версии теста")
-                    db.add(KeywordScore(keyword_id=keyword.id, scale_id=scale_id, score=Decimal(str(score))))
+                question_id=question.id,
+                raw_value=kw_in.get("raw_value"),
+            )
+            db.add(keyword)
+            db.flush()
+            for scale_id, score in kw_in.get("scores", {}).items():
+                scale_id = int(scale_id)
+                if scale_id not in valid_scale_ids:
+                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                                    detail=f"Шкала {scale_id} не принадлежит версии теста")
+                db.add(KeywordScore(keyword_id=keyword.id, scale_id=scale_id, score=Decimal(str(score))))
 
     for idx, opt_in in enumerate(payload.options, start=1):
         option = AnswerOption(
@@ -2226,12 +2238,13 @@ def update_question(
                 db.add(keyword)
                 db.flush()
                 for scale_id, score in kw_in.get("scores", {}).items():
+                    scale_id = int(scale_id)
                     if scale_id not in valid_scale_ids:
                         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                                             detail=f"Шкала {scale_id} не принадлежит версии теста")
                     db.add(KeywordScore(keyword_id=keyword.id, scale_id=scale_id, score=Decimal(str(score))))
 
-        db.flush()
+            db.flush()
     log_action(db, user_id=user.id, action="update", entity_type="question", entity_id=question.id,
                details={"version_id": version.id, "code": question.code})
     db.commit()
