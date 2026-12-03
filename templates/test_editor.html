@@ -380,8 +380,8 @@ function editQuestion(qid) {
         + '<div id="eq-keywords-list-' + q.id + '" class="eq-keywords-list"></div>'
         + '</div>'
         + '<div class="flex gap-2">'
-        + '<button onclick="saveQuestion(' + q.id + ')" class="bg-blue-600 text-white px-3 py-1.5 rounded text-sm">Сохранить</button>'
-        + '<button onclick="loadVersion(currentVersion.id)" class="border px-3 py-1.5 rounded text-sm">Отмена</button>'
+        + '<button onclick="saveQuestion(' + q.id + ')" class="bg-blue-600 text-white px-3 py-1.5 rounded text-sm" style="flex-shrink:0;min-width:80px;white-space:nowrap;">Сохранить</button>'
+        + '<button onclick="loadVersion(currentVersion.id)" class="border px-3 py-1.5 rounded text-sm" style="flex-shrink:0;min-width:80px;white-space:nowrap;">Отмена</button>'
         + '</div></div>';
 
     if (q.question_type !== 'open_text') {
