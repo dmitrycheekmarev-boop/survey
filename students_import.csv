@@ -1,6 +1,11 @@
 login,full_name,password,email,group
-stu_001,Иванов Иван Иванович,Pass123!@#,ivanov@edu.ru,group_1
-stu_002,Петров Петр Петрович,Qwerty123!@,petrov@edu.ru,group_1
-stu_003,Сидоров Сидр Сидорович,MyPass456!@,sidorov@edu.ru,group_2
-stu_004,Козлова Анна Сергеевна,AnnaPass789!@,kozlova@edu.ru,group_2
-stu_005,Новиков Алексей Алексеевич,AlexPass321!@,novikov@edu.ru,group_3
+stu_001,Student 01,wE6rT3yU,student01@test.local,group_1
+stu_002,Student 02,mN9bV5cX,student02@test.local,group_1
+stu_003,Student 03,zA1sD4fG,student03@test.local,group_2
+stu_004,Student 04,hJ7kL2qW,student04@test.local,group_2
+stu_005,Student 05,eR5tY8uI,student05@test.local,group_3
+stu_006,Student 06,oP0aS3dF,student06@test.local,group_3
+stu_007,Student 07,gH4jK6lZ,student07@test.local,group_4
+stu_008,Student 08,vB8nM1qW,student08@test.local,group_4
+stu_009,Student 09,cX3zV7bN,student09@test.local,group_5
+stu_010,Student 10,mQ2wE4rT,student10@test.local,group_5
