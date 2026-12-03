@@ -1,0 +1,6 @@
+login,full_name,password,email,group
+stu_001,Иванов Иван Иванович,Pass123!@#,ivanov@edu.ru,group_1
+stu_002,Петров Петр Петрович,Qwerty123!@,petrov@edu.ru,group_1
+stu_003,Сидоров Сидр Сидорович,MyPass456!@,sidorov@edu.ru,group_2
+stu_004,Козлова Анна Сергеевна,AnnaPass789!@,kozlova@edu.ru,group_2
+stu_005,Новиков Алексей Алексеевич,AlexPass321!@,novikov@edu.ru,group_3
