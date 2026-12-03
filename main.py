@@ -3110,7 +3110,7 @@ def page_root(request: Request, db: Session = Depends(get_db)):
             "/student" if user.is_student and not (user.is_admin or user.is_methodist) else "/dashboard",
             status_code=status.HTTP_302_FOUND,
         )
-    return render(request, "index.html", user=None)
+    return RedirectResponse("/login", status_code=status.HTTP_302_FOUND)
 
 
 @app.get("/login", tags=["pages"], include_in_schema=False)
