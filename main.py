@@ -250,7 +250,6 @@ def question_to_dict(question: Question, with_options: bool = True, include_keys
         data["options"] = [option_to_dict(o, include_keys=include_keys) for o in question.answer_options]
     # Include keywords for open_text questions
     if question.question_type == "open_text":
-        print(f"DEBUG question_to_dict: question_id={question.id}, keywords count={len(question.keywords)}")
         data["keywords"] = [
             {
                 "id": kw.id,
@@ -259,7 +258,6 @@ def question_to_dict(question: Question, with_options: bool = True, include_keys
             }
             for kw in question.keywords
         ]
-        print(f"DEBUG question_to_dict: keywords={data['keywords']}")
     return data
 
 
@@ -559,6 +557,7 @@ class QuestionUpdate(BaseModel):
 
     Все поля опциональны и применяются, только если переданы (exclude_unset).
     Поле `options` (если присутствует) синхронизирует варианты ответов.
+    Поле `keywords` (если присутствует) синхронизирует ключевые слова для open_text.
     """
 
     code: Optional[str] = Field(default=None, min_length=1, max_length=50)
@@ -567,6 +566,7 @@ class QuestionUpdate(BaseModel):
     order_num: Optional[int] = None
     is_required: Optional[bool] = None
     options: Optional[list[AnswerOptionUpdate]] = None
+    keywords: Optional[list[dict]] = Field(default=None, description="Keywords for open_text auto-check: [{raw_value, scores: {scale_id: score}}]")
 
 
 class ScaleDependencyIn(BaseModel):
@@ -695,14 +695,24 @@ def seed_defaults(db: Session) -> None:
 
     # --- Пользователи (только в dev/test режиме) ---
     if _env_bool("SEED_DEFAULTS", True):  # По умолчанию создаём для разработки
+        import secrets
+        import string
+        
+        def generate_password(length: int = 16) -> str:
+            """Генерирует безопасный случайный пароль."""
+            alphabet = string.ascii_letters + string.digits + "!@#$%^&*"
+            return ''.join(secrets.choice(alphabet) for _ in range(length))
+        
         default_users = [
-            ("admin", "admin123", "Администратор системы", ROLE_ADMIN),
-            ("methodist", "methodist123", "Мария Методист", ROLE_METHODIST),
-            ("student", "student123", "Иван Студентов", ROLE_STUDENT),
+            ("admin", "Администратор системы", ROLE_ADMIN),
+            ("methodist", "Мария Методист", ROLE_METHODIST),
+            ("student", "Иван Студентов", ROLE_STUDENT),
         ]
-        for login, password, full_name, role_code in default_users:
+        created_credentials = []
+        for login, full_name, role_code in default_users:
             user = db.query(User).filter(User.login == login).first()
             if not user:
+                password = generate_password()
                 user = User(
                     login=login,
                     password_hash=hash_password(password),
@@ -711,6 +721,15 @@ def seed_defaults(db: Session) -> None:
                 )
                 user.roles.append(role_map[role_code])
                 db.add(user)
+                created_credentials.append((login, password))
+        
+        # Выводим сгенерированные пароли в логи (только при первом создании)
+        if created_credentials:
+            logger.warning("=" * 60)
+            logger.warning("СОЗДАНЫ ТЕСТОВЫЕ ПОЛЬЗОВАТЕЛИ (DEV MODE) — СОХРАНИТЕ ПАРОЛИ:")
+            for login, password in created_credentials:
+                logger.warning(f"  {login}: {password}")
+            logger.warning("=" * 60)
 
     db.commit()
 
@@ -1227,21 +1246,6 @@ async def waf_middleware(request: Request, call_next):
 # ===========================================================================
 # Prometheus metrics
 # ===========================================================================
-
-
-@app.get("/health", tags=["service"])
-def health() -> JSONResponse:
-    """Проверка живости приложения и БД."""
-    ok = database.ping()
-    return JSONResponse(
-        {
-            "status": "ok" if ok else "degraded",
-            "database": "up" if ok else "down",
-            "dialect": database.DB_DIALECT,
-            "time": dt(utcnow()),
-        },
-        status_code=200 if ok else 503,
-    )
 
 
 @app.post("/api/logout", tags=["auth"])
@@ -1827,11 +1831,6 @@ def get_version(
     # Студенты не должны видеть правильные ответы (is_correct) и ключи (scores)
     include_keys = not user.has_role(ROLE_STUDENT)
 
-    # DEBUG: check scale ordering
-    print(f"DEBUG get_version: version_id={version_id}")
-    for s in version.scales:
-        print(f"DEBUG get_version: scale {s.id} ({s.name}) order_num={s.order_num}")
-
     return version_detail_to_dict(version, include_keys=include_keys)
 
 @app.post("/api/tests/{test_id}/clear-attempts", tags=["tests"])
@@ -2049,20 +2048,15 @@ def reorder_scales(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Дублирующиеся номера порядка")
     
     # Update order_num for each scale
-    print(f"DEBUG reorder: payload={payload}")
     for item in payload:
         scale = next(s for s in scales if s.id == item.id)
-        print(f"DEBUG reorder: scale {scale.id} ({scale.name}) order_num {scale.order_num} -> {item.order_num}")
         scale.order_num = item.order_num
-    
+
     db.flush()
-    # Verify after flush
-    for s in scales:
-        print(f"DEBUG after flush: scale {s.id} order_num={s.order_num}")
     log_action(db, user_id=user.id, action="reorder", entity_type="scale", entity_id=version.id,
                details={"scale_ids": scale_ids})
     db.commit()
-    
+
     return {"ok": True}
 
 
@@ -3308,12 +3302,7 @@ def page_results(attempt_id: int, request: Request, db: Session = Depends(get_db
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Попытка не найдена")
     if attempt.user_id != user.id and not (user.is_admin or user.is_methodist):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Нет доступа к попытке")
-    
-    # DEBUG: check scale ordering
-    print(f"DEBUG page_results: attempt_id={attempt_id}")
-    for r in attempt.scale_results:
-        print(f"DEBUG page_results: scale {r.scale.id} ({r.scale.name}) order_num={r.scale.order_num} raw_score={r.raw_score}")
-    
+
     return render(request, "results.html", user=user, active="results", attempt=attempt)
 
 

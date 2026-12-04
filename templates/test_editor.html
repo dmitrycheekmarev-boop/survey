@@ -2,40 +2,6 @@
 {% block title %}Редактор: {{ test.title }}{% endblock %}
 {% block heading %}Редактор теста: {{ test.title }}{% endblock %}
 
-{% block extra_css %}
-<style>
-/* Fix button visibility in flex containers */
-.flex.gap-2, .flex.justify-end.gap-2 {
-    display: flex !important;
-    align-items: center !important;
-    justify-content: flex-end !important;
-    gap: 8px !important;
-    min-width: 200px !important;
-    width: 100% !important;
-}
-.flex.gap-2 button, .flex.justify-end.gap-2 button {
-    flex-shrink: 0 !important;
-    min-width: 100px !important;
-    min-height: 36px !important;
-    padding: 8px 16px !important;
-    font-size: 14px !important;
-    line-height: 1.5 !important;
-    display: inline-flex !important;
-    align-items: center !important;
-    justify-content: center !important;
-    flex-shrink: 0 !important;
-    flex-grow: 0 !important;
-    width: auto !important;
-    height: auto !important;
-    opacity: 1 !important;
-    visibility: visible !important;
-    position: relative !important;
-    z-index: 10 !important;
-    white-space: nowrap !important;
-}
-</style>
-{% endblock %}
-
 {% block content %}
 <div class="mb-4 flex items-center justify-between">
     <a href="/tests/{{ test.id }}" class="text-sm text-blue-600 hover:underline">&larr; К тесту</a>
@@ -88,6 +54,7 @@ async function saveTestTitle() {
         {% endif %}
 
         <button onclick="createVersion()" class="bg-gray-800 hover:bg-gray-900 text-white px-3 py-2 rounded text-sm">+ Новая версия</button>
+        <button onclick="createVersionFromCurrent()" class="bg-green-600 hover:bg-green-700 text-white px-3 py-2 rounded text-sm" title="Создать новую версию, скопировав структуру из текущей">+ Новая версия на базе текущей</button>
 
 	<!-- Кнопка сброса попыток для редактирования заблокированных тестов -->
 
@@ -296,7 +263,7 @@ function editScale(id) {
         return '<option value="' + t[0] + '"' + (t[0] === s.scale_type ? ' selected' : '') + '>' + t[1] + '</option>';
     }).join('');
     card.innerHTML =
-        '<div class="border rounded p-2 my-2 space-y-2 bg-gray-50">'
+        '<div class="border rounded p-4 my-2 space-y-3 bg-gray-100">'
         + '<div class="text-xs text-gray-500">Код: <span class="font-mono">' + esc(s.code) + '</span> (не изменяется)</div>'
         + '<input id="es-name-' + id + '" class="w-full border rounded px-2 py-1 text-sm" placeholder="название" value="' + attr(s.name) + '">'
         + '<select id="es-type-' + id + '" class="w-full border rounded px-2 py-1 text-sm">' + typeOpts + '</select>'
@@ -306,8 +273,8 @@ function editScale(id) {
         + '</div>'
         + '<input id="es-interp-' + id + '" class="w-full border rounded px-2 py-1 text-sm" placeholder="интерпретация" value="' + attr(s.interpretation) + '">'
         + '<div class="flex gap-2">'
-        + '<button onclick="saveScale(' + id + ')" class="bg-blue-600 text-white px-3 py-1 rounded text-sm">Сохранить</button>'
-        + '<button onclick="loadVersion(currentVersion.id)" class="border px-3 py-1 rounded text-sm">Отмена</button>'
+        + '<button onclick="saveScale(' + id + ')" class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-medium">Сохранить</button>'
+        + '<button onclick="loadVersion(currentVersion.id)" class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-medium opacity-70 hover:opacity-100">Отмена</button>'
         + '</div></div>';
 }
 
@@ -378,7 +345,7 @@ function renderQuestions() {
             + '<div class="font-medium">' + q.order_num + '. ' + esc(q.text) + '</div>'
             + '<div class="flex items-center gap-2 text-xs">'
             + '<button onclick="editQuestion(' + q.id + ')" class="text-blue-600 hover:underline">Редактировать</button>'
-            + '<button onclick="deleteQuestion(' + q.id + ')" class="text-red-500 hover:underline">Удалить</button>'
+            + '<button onclick="deleteQuestion(' + q.id + ')" class="text-red-600 hover:underline">Удалить</button>'
             + '</div></div>'
             + '<div class="text-xs text-gray-500 mb-1">код ' + esc(q.code) + ' · ' + q.question_type
             + ' · ' + (q.is_required ? 'обязательный' : 'необязательный') + '</div>'
@@ -394,28 +361,29 @@ function editQuestion(qid) {
         return '<option value="' + t[0] + '"' + (t[0] === q.question_type ? ' selected' : '') + '>' + t[1] + '</option>';
     }).join('');
     card.innerHTML =
-        '<div class="space-y-2 py-1">'
-        + '<div class="text-sm font-semibold">Редактирование вопроса'
-        + ' <span class="text-xs text-gray-400 font-mono">' + esc(q.code) + '</span></div>'
-        + '<textarea id="eq-text-' + q.id + '" rows="2" class="w-full border rounded px-2 py-1.5 text-sm">' + esc(q.text) + '</textarea>'
-        + '<div class="grid grid-cols-2 gap-2">'
-        + '<select id="eq-type-' + q.id + '" class="border rounded px-2 py-1.5 text-sm" onchange="toggleEditOptions(' + q.id + ')">' + typeOpts + '</select>'
-        + '<label class="text-xs flex items-center gap-1"><input type="checkbox" id="eq-required-' + q.id + '"' + (q.is_required ? ' checked' : '') + '> обязательный</label>'
+        '<div class="bg-gray-100 border border-gray-200 rounded-lg p-4 space-y-4">'
+        + '<div class="text-sm font-semibold text-gray-900">Редактирование вопроса'
+        + ' <span class="text-xs text-gray-500 font-mono">' + esc(q.code) + '</span></div>'
+        + '<textarea id="eq-text-' + q.id + '" rows="2" class="w-full border border-gray-300 rounded px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500">' + esc(q.text) + '</textarea>'
+        + '<div class="grid grid-cols-2 gap-3">'
+        + '<select id="eq-type-' + q.id + '" class="border border-gray-300 rounded px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500" onchange="toggleEditOptions(' + q.id + ')">' + typeOpts + '</select>'
+        + '<label class="flex items-center gap-2 text-sm"><input type="checkbox" id="eq-required-' + q.id + '"' + (q.is_required ? ' checked' : '') + ' class="w-4 h-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500"> обязательный</label>'
         + '</div>'
         + '<div id="eq-options-' + q.id + '" class="' + (q.question_type === 'open_text' ? 'hidden' : '') + '">'
-        + '<div class="flex items-center justify-between mb-1"><span class="text-xs text-gray-500">Варианты и баллы</span>'
-        + '<button type="button" class="text-xs text-blue-600 hover:underline" onclick="addOptionRow(null, document.getElementById(\'eq-options-' + q.id + '\').querySelector(\'.eq-options-list\'))">+ вариант</button></div>'
-        + '<div class="eq-options-list"></div>'
+        + '<div class="flex items-center justify-between mb-2"><span class="text-sm font-medium text-gray-700">Варианты и баллы</span>'
+        + '<button type="button" class="text-sm text-blue-600 hover:underline" onclick="addOptionRow(null, document.getElementById(\'eq-options-' + q.id + '\').querySelector(\'.eq-options-list\'))">+ вариант</button></div>'
+        + '<div class="eq-options-list space-y-2"></div>'
         + '</div>'
         + '<div id="eq-keywords-' + q.id + '" class="' + (q.question_type !== 'open_text' ? 'hidden' : '') + '">'
-        + '<div class="border-t pt-2 mt-2">'
-        + '<div class="flex items-center justify-between mb-1"><span class="text-xs font-medium text-gray-700">Ключевые слова для автопроверки</span>'
-        + '<button type="button" class="text-xs text-blue-600 hover:underline" onclick="addKeywordRow(null, document.getElementById(\'eq-keywords-list-' + q.id + '\'))">+ ключевое слово</button></div>'
-        + '<div id="eq-keywords-list-' + q.id + '" class="eq-keywords-list"></div>'
+        + '<div class="border-t pt-3 mt-3">'
+        + '<div class="flex items-center justify-between mb-2"><span class="text-sm font-medium text-gray-700">Ключевые слова для автопроверки</span>'
+        + '<button type="button" class="text-sm text-blue-600 hover:underline" onclick="addKeywordRow(null, document.getElementById(\'eq-keywords-list-' + q.id + '\'))">+ ключевое слово</button></div>'
+        + '<div id="eq-keywords-list-' + q.id + '" class="eq-keywords-list space-y-2"></div>'
         + '</div>'
-        + '<div class="flex gap-2">'
-        + '<button onclick="saveQuestion(' + q.id + ')" class="bg-blue-600 text-white px-3 py-1.5 rounded text-sm" style="flex-shrink:0;min-width:100px;min-height:36px;white-space:nowrap;">Сохранить</button>'
-        + '<button onclick="loadVersion(currentVersion.id)" class="border px-3 py-1.5 rounded text-sm" style="flex-shrink:0;min-width:100px;min-height:36px;white-space:nowrap;">Отмена</button>'
+        + '</div>'
+        + '<div class="flex gap-3 pt-2 border-t border-gray-200">'
+        + '<button onclick="saveQuestion(' + q.id + ')" class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-medium">Сохранить</button>'
+        + '<button onclick="loadVersion(currentVersion.id)" class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-medium opacity-70 hover:opacity-100">Отмена</button>'
         + '</div></div>';
 
     if (q.question_type !== 'open_text') {
@@ -582,6 +550,19 @@ async function createVersion() {
     try {
         const v = await api('POST', '/api/tests/' + TEST_ID + '/versions', { publish: false });
         toast('Версия создана', 'success');
+        location.href = '/tests/' + TEST_ID + '/edit?version_id=' + v.id;
+    } catch (e) { toast(e.message, 'error'); }
+}
+
+async function createVersionFromCurrent() {
+    const versionId = document.getElementById('version-select').value;
+    if (!versionId) { toast('Выберите версию для копирования', 'error'); return; }
+    try {
+        const v = await api('POST', '/api/tests/' + TEST_ID + '/versions', {
+            publish: false,
+            copy_from_version_id: parseInt(versionId, 10)
+        });
+        toast('Версия создана на базе текущей', 'success');
         location.href = '/tests/' + TEST_ID + '/edit?version_id=' + v.id;
     } catch (e) { toast(e.message, 'error'); }
 }

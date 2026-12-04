@@ -297,7 +297,7 @@ IS_POSTGRESQL: bool = not engine.dialect.name.startswith("sqlite")
 DB_DIALECT: str = engine.dialect.name
 
 #: URL подключения (для /health и логов; пароль скрывается в логах).
-DATABASE_URL: str = engine.url.render_as_string(hide_password=False)
+DATABASE_URL: str = engine.url.render_as_string(hide_password=True)
 
 #: Фабрика сессий ORM.
 SessionLocal = sessionmaker(
