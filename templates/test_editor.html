@@ -2,6 +2,38 @@
 {% block title %}Редактор: {{ test.title }}{% endblock %}
 {% block heading %}Редактор теста: {{ test.title }}{% endblock %}
 
+{% block extra_css %}
+<style>
+.flex.gap-2 { 
+    display: flex !important; 
+    align-items: center !important; 
+    justify-content: flex-end !important; 
+    gap: 8px !important; 
+    min-width: 200px !important; 
+    width: 100% !important; 
+}
+.flex.gap-2 button { 
+    flex-shrink: 0 !important; 
+    min-width: 100px !important; 
+    min-height: 36px !important; 
+    padding: 8px 16px !important; 
+    font-size: 14px !important; 
+    line-height: 1.5 !important; 
+    display: inline-flex !important; 
+    align-items: center !important; 
+    justify-content: center !important; 
+    flex-shrink: 0 !important; 
+    flex-grow: 0 !important; 
+    width: auto !important; 
+    height: auto !important; 
+    opacity: 1 !important; 
+    visibility: visible !important; 
+    position: relative !important; 
+    z-index: 10 !important; 
+}
+</style>
+{% endblock %}
+
 {% block content %}
 <div class="mb-4 flex items-center justify-between">
     <a href="/tests/{{ test.id }}" class="text-sm text-blue-600 hover:underline">&larr; К тесту</a>
@@ -380,8 +412,8 @@ function editQuestion(qid) {
         + '<div id="eq-keywords-list-' + q.id + '" class="eq-keywords-list"></div>'
         + '</div>'
         + '<div class="flex gap-2">'
-        + '<button onclick="saveQuestion(' + q.id + ')" class="bg-blue-600 text-white px-3 py-1.5 rounded text-sm" style="flex-shrink:0;min-width:80px;white-space:nowrap;">Сохранить</button>'
-        + '<button onclick="loadVersion(currentVersion.id)" class="border px-3 py-1.5 rounded text-sm" style="flex-shrink:0;min-width:80px;white-space:nowrap;">Отмена</button>'
+        + '<button onclick="saveQuestion(' + q.id + ')" class="bg-blue-600 text-white px-3 py-1.5 rounded text-sm" style="flex-shrink:0;min-width:100px;min-height:36px;white-space:nowrap;">Сохранить</button>'
+        + '<button onclick="loadVersion(currentVersion.id)" class="border px-3 py-1.5 rounded text-sm" style="flex-shrink:0;min-width:100px;min-height:36px;white-space:nowrap;">Отмена</button>'
         + '</div></div>';
 
     if (q.question_type !== 'open_text') {
