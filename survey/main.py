@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import os
 import secrets
 import time
@@ -56,6 +57,8 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Iterable, Optional
+
+logger = logging.getLogger(__name__)
 
 
 def _env_bool(name: str, default: bool = False) -> bool:
@@ -2558,15 +2561,21 @@ def save_answers(
 
     question_map = {q.id: q for q in attempt.version.questions}
 
+    # DEBUG: логируем входящий payload
+    logger.warning(f"SAVE ANSWERS: attempt={attempt_id}, finish={payload.finish}, answers_count={len(payload.answers)}")
+    for ans in payload.answers:
+        logger.warning(f"  Payload answer: q={ans.question_id}, option_ids={ans.option_ids}, text={ans.text}")
+
     for ans in payload.answers:
         question = question_map.get(ans.question_id)
         if not question:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                                 detail=f"Вопрос {ans.question_id} не из этой версии")
 
-        # Ищем существующий ответ в базе для этого вопроса
+        # Ищем существующий ответ в базе для этого вопроса (с eager load selected_options)
         record = (
             db.query(AttemptAnswer)
+            .options(selectinload(AttemptAnswer.selected_options))
             .filter(AttemptAnswer.attempt_id == attempt.id, AttemptAnswer.question_id == question.id)
             .first()
         )
@@ -2574,6 +2583,9 @@ def save_answers(
             record = AttemptAnswer(attempt_id=attempt.id, question_id=question.id)
             db.add(record)
             db.flush()
+        
+        # DEBUG: логируем состояние перед сохранением
+        logger.warning(f"  SAVE q={question.id}: is_open_text={question.is_open_text}, is_multi={question.is_multi}, existing_opts={[o.option_id for o in record.selected_options]}, new_opts={ans.option_ids}")
 
         if question.is_open_text:
             record.answer_text = ans.text
@@ -2602,20 +2614,36 @@ def save_answers(
             # Добавляем новые выбранные опции
             for oid in clean_option_ids:
                 if oid not in existing_links:
-                    db.add(AttemptAnswerOption(attempt_answer_id=record.id, option_id=oid))
+                    new_opt = AttemptAnswerOption(attempt_answer_id=record.id, option_id=oid)
+                    db.add(new_opt)
+                    record.selected_options.append(new_opt)  # вручную синхронизируем коллекцию
+            
+            # DEBUG: логируем что добавили
+            logger.warning(f"  SAVED q={question.id}: added_opts={clean_option_ids}, total_now={[o.option_id for o in record.selected_options]}")
 
     db.flush()
 
     # --- ПРОВЕРКА ОБЯЗАТЕЛЬНЫХ ВОПРОСОВ ПЕРЕД ЗАВЕРШЕНИЕМ ---
     if payload.finish:
-        # Перезагружаем актуальные ответы из базы для проверки
-        all_answers = db.query(AttemptAnswer).filter(AttemptAnswer.attempt_id == attempt.id).all()
+        # Перезагружаем актуальные ответы из базы для проверки (с eager load selected_options)
+        all_answers = (
+            db.query(AttemptAnswer)
+            .options(selectinload(AttemptAnswer.selected_options))
+            .filter(AttemptAnswer.attempt_id == attempt.id)
+            .all()
+        )
         answered_qids = {
             a.question_id for a in all_answers if a.answer_text or a.selected_options
         }
         
         required_qids = {q.id for q in attempt.version.questions if q.is_required}
         missing = required_qids - answered_qids
+        
+        # DEBUG: логируем для диагностики
+        logger.warning(f"VALIDATE FINISH: attempt={attempt_id}, required={required_qids}, answered={answered_qids}, missing={missing}")
+        for a in all_answers:
+            logger.warning(f"  Answer q={a.question_id}: text={bool(a.answer_text)}, opts={[o.option_id for o in a.selected_options]}")
+        
         if missing:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST, 
