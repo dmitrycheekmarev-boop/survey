@@ -2598,6 +2598,7 @@ def save_answers(
                     db.add(AttemptAnswerOption(attempt_answer_id=record.id, option_id=oid))
 
     db.flush()
+    db.expire_all()
 
     # --- ПРОВЕРКА ОБЯЗАТЕЛЬНЫХ ВОПРОСОВ ПЕРЕД ЗАВЕРШЕНИЕМ ---
     if payload.finish:
@@ -2620,11 +2621,14 @@ def save_answers(
     log_action(db, user_id=user.id, action="save_answers", entity_type="attempt", entity_id=attempt.id,
                details={"count": len(payload.answers), "finished": payload.finish})
     db.commit()
-    
+
+    # Reload scale results to avoid stale relationship cache
+    fresh_results = db.query(AttemptScaleResult).filter(AttemptScaleResult.attempt_id == attempt.id).all()
+
     return {
         "ok": True,
         "attempt": attempt_to_dict(attempt, with_answers=True),
-        "results": [scale_result_to_dict(r) for r in attempt.scale_results],
+        "results": [scale_result_to_dict(r) for r in fresh_results],
     }
 
 
@@ -2650,13 +2654,28 @@ def finish_attempt(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Нет доступа к попытке")
     
     if not attempt.is_finished:
+        # Проверка обязательных вопросов перед завершением
+        all_answers = db.query(AttemptAnswer).filter(AttemptAnswer.attempt_id == attempt.id).all()
+        answered_qids = {
+            a.question_id for a in all_answers if a.answer_text or a.selected_options
+        }
+        required_qids = {q.id for q in attempt.version.questions if q.is_required}
+        missing = required_qids - answered_qids
+        if missing:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Вы ответили не на все обязательные вопросы. Пожалуйста, заполните их."
+            )
         _finalize_attempt(db, attempt, user)
         db.commit()
-        
+
+    # Reload scale results to avoid stale relationship cache
+    fresh_results = db.query(AttemptScaleResult).filter(AttemptScaleResult.attempt_id == attempt.id).all()
+
     return {
         "ok": True,
         "attempt": attempt_to_dict(attempt),
-        "results": [scale_result_to_dict(r) for r in attempt.scale_results],
+        "results": [scale_result_to_dict(r) for r in fresh_results],
     }
 
 
