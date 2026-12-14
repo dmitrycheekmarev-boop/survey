@@ -12,3 +12,4 @@ slowapi>=0.1.9             # rate limiting
 pyotp>=2.9                 # TOTP для 2FA
 qrcode>=7.4                # QR коды для настройки 2FA
 prometheus-client>=0.19    # метрики Prometheus
+openpyxl>=3.1              # экспорт в Excel

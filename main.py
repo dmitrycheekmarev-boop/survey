@@ -49,13 +49,21 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import os
 import secrets
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from decimal import Decimal
+from pathlib import Path
 from typing import Iterable, Optional
+
+import openpyxl
+from openpyxl.styles import Font, Alignment, Border, Side, PatternFill
+from openpyxl.utils import get_column_letter
+
+logger = logging.getLogger(__name__)
 
 
 def _env_bool(name: str, default: bool = False) -> bool:
@@ -250,7 +258,6 @@ def question_to_dict(question: Question, with_options: bool = True, include_keys
         data["options"] = [option_to_dict(o, include_keys=include_keys) for o in question.answer_options]
     # Include keywords for open_text questions
     if question.question_type == "open_text":
-        print(f"DEBUG question_to_dict: question_id={question.id}, keywords count={len(question.keywords)}")
         data["keywords"] = [
             {
                 "id": kw.id,
@@ -259,7 +266,6 @@ def question_to_dict(question: Question, with_options: bool = True, include_keys
             }
             for kw in question.keywords
         ]
-        print(f"DEBUG question_to_dict: keywords={data['keywords']}")
     return data
 
 
@@ -559,6 +565,7 @@ class QuestionUpdate(BaseModel):
 
     Все поля опциональны и применяются, только если переданы (exclude_unset).
     Поле `options` (если присутствует) синхронизирует варианты ответов.
+    Поле `keywords` (если присутствует) синхронизирует ключевые слова для open_text.
     """
 
     code: Optional[str] = Field(default=None, min_length=1, max_length=50)
@@ -567,6 +574,7 @@ class QuestionUpdate(BaseModel):
     order_num: Optional[int] = None
     is_required: Optional[bool] = None
     options: Optional[list[AnswerOptionUpdate]] = None
+    keywords: Optional[list[dict]] = Field(default=None, description="Keywords for open_text auto-check: [{raw_value, scores: {scale_id: score}}]")
 
 
 class ScaleDependencyIn(BaseModel):
@@ -695,14 +703,24 @@ def seed_defaults(db: Session) -> None:
 
     # --- Пользователи (только в dev/test режиме) ---
     if _env_bool("SEED_DEFAULTS", True):  # По умолчанию создаём для разработки
+        import secrets
+        import string
+        
+        def generate_password(length: int = 16) -> str:
+            """Генерирует безопасный случайный пароль."""
+            alphabet = string.ascii_letters + string.digits + "!@#$%^&*"
+            return ''.join(secrets.choice(alphabet) for _ in range(length))
+        
         default_users = [
-            ("admin", "admin123", "Администратор системы", ROLE_ADMIN),
-            ("methodist", "methodist123", "Мария Методист", ROLE_METHODIST),
-            ("student", "student123", "Иван Студентов", ROLE_STUDENT),
+            ("admin", "Администратор системы", ROLE_ADMIN),
+            ("methodist", "Мария Методист", ROLE_METHODIST),
+            ("student", "Иван Студентов", ROLE_STUDENT),
         ]
-        for login, password, full_name, role_code in default_users:
+        created_credentials = []
+        for login, full_name, role_code in default_users:
             user = db.query(User).filter(User.login == login).first()
             if not user:
+                password = generate_password()
                 user = User(
                     login=login,
                     password_hash=hash_password(password),
@@ -711,6 +729,15 @@ def seed_defaults(db: Session) -> None:
                 )
                 user.roles.append(role_map[role_code])
                 db.add(user)
+                created_credentials.append((login, password))
+        
+        # Выводим сгенерированные пароли в логи (только при первом создании)
+        if created_credentials:
+            logger.warning("=" * 60)
+            logger.warning("СОЗДАНЫ ТЕСТОВЫЕ ПОЛЬЗОВАТЕЛИ (DEV MODE) — СОХРАНИТЕ ПАРОЛИ:")
+            for login, password in created_credentials:
+                logger.warning(f"  {login}: {password}")
+            logger.warning("=" * 60)
 
     db.commit()
 
@@ -1227,21 +1254,6 @@ async def waf_middleware(request: Request, call_next):
 # ===========================================================================
 # Prometheus metrics
 # ===========================================================================
-
-
-@app.get("/health", tags=["service"])
-def health() -> JSONResponse:
-    """Проверка живости приложения и БД."""
-    ok = database.ping()
-    return JSONResponse(
-        {
-            "status": "ok" if ok else "degraded",
-            "database": "up" if ok else "down",
-            "dialect": database.DB_DIALECT,
-            "time": dt(utcnow()),
-        },
-        status_code=200 if ok else 503,
-    )
 
 
 @app.post("/api/logout", tags=["auth"])
@@ -1827,11 +1839,6 @@ def get_version(
     # Студенты не должны видеть правильные ответы (is_correct) и ключи (scores)
     include_keys = not user.has_role(ROLE_STUDENT)
 
-    # DEBUG: check scale ordering
-    print(f"DEBUG get_version: version_id={version_id}")
-    for s in version.scales:
-        print(f"DEBUG get_version: scale {s.id} ({s.name}) order_num={s.order_num}")
-
     return version_detail_to_dict(version, include_keys=include_keys)
 
 @app.post("/api/tests/{test_id}/clear-attempts", tags=["tests"])
@@ -2049,20 +2056,15 @@ def reorder_scales(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Дублирующиеся номера порядка")
     
     # Update order_num for each scale
-    print(f"DEBUG reorder: payload={payload}")
     for item in payload:
         scale = next(s for s in scales if s.id == item.id)
-        print(f"DEBUG reorder: scale {scale.id} ({scale.name}) order_num {scale.order_num} -> {item.order_num}")
         scale.order_num = item.order_num
-    
+
     db.flush()
-    # Verify after flush
-    for s in scales:
-        print(f"DEBUG after flush: scale {s.id} order_num={s.order_num}")
     log_action(db, user_id=user.id, action="reorder", entity_type="scale", entity_id=version.id,
                details={"scale_ids": scale_ids})
     db.commit()
-    
+
     return {"ok": True}
 
 
@@ -2551,15 +2553,21 @@ def save_answers(
 
     question_map = {q.id: q for q in attempt.version.questions}
 
+    # DEBUG: логируем входящий payload
+    logger.warning(f"SAVE ANSWERS: attempt={attempt_id}, finish={payload.finish}, answers_count={len(payload.answers)}")
+    for ans in payload.answers:
+        logger.warning(f"  Payload answer: q={ans.question_id}, option_ids={ans.option_ids}, text={ans.text}")
+
     for ans in payload.answers:
         question = question_map.get(ans.question_id)
         if not question:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                                 detail=f"Вопрос {ans.question_id} не из этой версии")
 
-        # Ищем существующий ответ в базе для этого вопроса
+        # Ищем существующий ответ в базе для этого вопроса (с eager load selected_options)
         record = (
             db.query(AttemptAnswer)
+            .options(selectinload(AttemptAnswer.selected_options))
             .filter(AttemptAnswer.attempt_id == attempt.id, AttemptAnswer.question_id == question.id)
             .first()
         )
@@ -2567,6 +2575,9 @@ def save_answers(
             record = AttemptAnswer(attempt_id=attempt.id, question_id=question.id)
             db.add(record)
             db.flush()
+        
+        # DEBUG: логируем состояние перед сохранением
+        logger.warning(f"  SAVE q={question.id}: is_open_text={question.is_open_text}, is_multi={question.is_multi}, existing_opts={[o.option_id for o in record.selected_options]}, new_opts={ans.option_ids}")
 
         if question.is_open_text:
             record.answer_text = ans.text
@@ -2595,21 +2606,36 @@ def save_answers(
             # Добавляем новые выбранные опции
             for oid in clean_option_ids:
                 if oid not in existing_links:
-                    db.add(AttemptAnswerOption(attempt_answer_id=record.id, option_id=oid))
+                    new_opt = AttemptAnswerOption(attempt_answer_id=record.id, option_id=oid)
+                    db.add(new_opt)
+                    record.selected_options.append(new_opt)  # вручную синхронизируем коллекцию
+            
+            # DEBUG: логируем что добавили
+            logger.warning(f"  SAVED q={question.id}: added_opts={clean_option_ids}, total_now={[o.option_id for o in record.selected_options]}")
 
     db.flush()
-    db.expire_all()
 
     # --- ПРОВЕРКА ОБЯЗАТЕЛЬНЫХ ВОПРОСОВ ПЕРЕД ЗАВЕРШЕНИЕМ ---
     if payload.finish:
-        # Перезагружаем актуальные ответы из базы для проверки
-        all_answers = db.query(AttemptAnswer).filter(AttemptAnswer.attempt_id == attempt.id).all()
+        # Перезагружаем актуальные ответы из базы для проверки (с eager load selected_options)
+        all_answers = (
+            db.query(AttemptAnswer)
+            .options(selectinload(AttemptAnswer.selected_options))
+            .filter(AttemptAnswer.attempt_id == attempt.id)
+            .all()
+        )
         answered_qids = {
             a.question_id for a in all_answers if a.answer_text or a.selected_options
         }
         
         required_qids = {q.id for q in attempt.version.questions if q.is_required}
         missing = required_qids - answered_qids
+        
+        # DEBUG: логируем для диагностики
+        logger.warning(f"VALIDATE FINISH: attempt={attempt_id}, required={required_qids}, answered={answered_qids}, missing={missing}")
+        for a in all_answers:
+            logger.warning(f"  Answer q={a.question_id}: text={bool(a.answer_text)}, opts={[o.option_id for o in a.selected_options]}")
+        
         if missing:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST, 
@@ -2621,14 +2647,11 @@ def save_answers(
     log_action(db, user_id=user.id, action="save_answers", entity_type="attempt", entity_id=attempt.id,
                details={"count": len(payload.answers), "finished": payload.finish})
     db.commit()
-
-    # Reload scale results to avoid stale relationship cache
-    fresh_results = db.query(AttemptScaleResult).filter(AttemptScaleResult.attempt_id == attempt.id).all()
-
+    
     return {
         "ok": True,
         "attempt": attempt_to_dict(attempt, with_answers=True),
-        "results": [scale_result_to_dict(r) for r in fresh_results],
+        "results": [scale_result_to_dict(r) for r in attempt.scale_results],
     }
 
 
@@ -2654,28 +2677,13 @@ def finish_attempt(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Нет доступа к попытке")
     
     if not attempt.is_finished:
-        # Проверка обязательных вопросов перед завершением
-        all_answers = db.query(AttemptAnswer).filter(AttemptAnswer.attempt_id == attempt.id).all()
-        answered_qids = {
-            a.question_id for a in all_answers if a.answer_text or a.selected_options
-        }
-        required_qids = {q.id for q in attempt.version.questions if q.is_required}
-        missing = required_qids - answered_qids
-        if missing:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Вы ответили не на все обязательные вопросы. Пожалуйста, заполните их."
-            )
         _finalize_attempt(db, attempt, user)
         db.commit()
-
-    # Reload scale results to avoid stale relationship cache
-    fresh_results = db.query(AttemptScaleResult).filter(AttemptScaleResult.attempt_id == attempt.id).all()
-
+        
     return {
         "ok": True,
         "attempt": attempt_to_dict(attempt),
-        "results": [scale_result_to_dict(r) for r in fresh_results],
+        "results": [scale_result_to_dict(r) for r in attempt.scale_results],
     }
 
 
@@ -3049,6 +3057,162 @@ def my_statistics(db: Session = Depends(get_db), user: User = Depends(get_curren
 
 
 # ===========================================================================
+# EXPORT ENDPOINT
+# ===========================================================================
+
+import openpyxl
+from openpyxl.styles import Font, Alignment, Border, Side, PatternFill
+from openpyxl.utils import get_column_letter
+from fastapi.responses import FileResponse
+import tempfile
+import os
+
+EXPORTS_DIR = Path(__file__).parent / "exports"
+EXPORTS_DIR.mkdir(exist_ok=True)
+
+
+def _build_export_workbook(db: Session) -> openpyxl.Workbook:
+    """Строит Workbook: один лист, строки=студенты/попытки, колонки=вопросы по порядку во всех тестах."""
+    wb = openpyxl.Workbook()
+
+    # Styles
+    header_font = Font(bold=True, color="FFFFFF")
+    header_fill = PatternFill(start_color="2F5496", end_color="2F5496", fill_type="solid")
+    header_alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    thin_border = Border(
+        left=Side(style="thin"), right=Side(style="thin"),
+        top=Side(style="thin"), bottom=Side(style="thin")
+    )
+
+    def style_header_row(ws, row_num, max_col):
+        for col in range(1, max_col + 1):
+            cell = ws.cell(row=row_num, column=col)
+            cell.font = header_font
+            cell.fill = header_fill
+            cell.alignment = header_alignment
+            cell.border = thin_border
+
+    def style_data_rows(ws, start_row, end_row, max_col):
+        for row in range(start_row, end_row + 1):
+            for col in range(1, max_col + 1):
+                cell = ws.cell(row=row, column=col)
+                cell.border = thin_border
+                cell.alignment = Alignment(vertical="center", wrap_text=True)
+
+    ws = wb.active
+    ws.title = "Export"
+
+    # Собираем все вопросы по порядку: тест -> версия (опубликованная) -> вопросы по order_num
+    test_questions = []  # list of (test_code, test_title, version_no, question)
+    tests = db.query(Test).order_by(Test.id).all()
+    for test in tests:
+        published_versions = [v for v in test.versions if v.is_published]
+        for version in published_versions:
+            questions = sorted(version.questions, key=lambda q: q.order_num)
+            for q in questions:
+                test_questions.append((test.code, test.title, version.version_no, q))
+
+    # Headers: student info + all questions
+    student_headers = [
+        "Attempt ID", "Student Login", "Student Name",
+        "Test Code", "Test Title", "Version",
+        "Started", "Finished"
+    ]
+    question_headers = [f"{tq[0]}_v{tq[2]}_Q{tq[3].order_num}: {tq[3].code}" for tq in test_questions]
+    headers = student_headers + question_headers
+
+    for col_idx, header in enumerate(headers, 1):
+        ws.cell(row=1, column=col_idx, value=header)
+    style_header_row(ws, 1, len(headers))
+
+    # Data rows: one per completed attempt
+    attempts_all = db.query(Attempt).filter(Attempt.status == AttemptStatus.COMPLETED.value).order_by(Attempt.finished_at).all()
+
+    row = 2
+    for attempt in attempts_all:
+        student = attempt.user
+        # Student info
+        ws.cell(row=row, column=1, value=attempt.id)
+        ws.cell(row=row, column=2, value=student.login)
+        ws.cell(row=row, column=3, value=student.full_name)
+        ws.cell(row=row, column=4, value=attempt.version.test.code)
+        ws.cell(row=row, column=5, value=attempt.version.test.title)
+        ws.cell(row=row, column=6, value=f"v{attempt.version.version_no}")
+        ws.cell(row=row, column=7, value=attempt.started_at.strftime("%Y-%m-%d %H:%M") if attempt.started_at else "")
+        ws.cell(row=row, column=8, value=attempt.finished_at.strftime("%Y-%m-%d %H:%M") if attempt.finished_at else "")
+
+        # Answers for each question
+        answer_map = {a.question_id: a for a in attempt.answers}
+        for qi, tq in enumerate(test_questions):
+            q = tq[3]
+            answer = answer_map.get(q.id)
+            col_idx = 8 + qi + 1  # 1-based
+            if answer:
+                if q.question_type == QuestionType.OPEN_TEXT.value:
+                    val = answer.answer_text or ""
+                else:
+                    opts = []
+                    for link in answer.selected_options:
+                        opt = link.option
+                        if opt.raw_value:
+                            opts.append(opt.raw_value)
+                        else:
+                            opts.append(opt.text)
+                    val = "; ".join(opts)
+            else:
+                val = ""
+            ws.cell(row=row, column=col_idx, value=val)
+
+        row += 1
+
+    style_header_row(ws, 1, len(headers))
+    style_data_rows(ws, 2, row - 1, len(headers))
+
+    # Column widths
+    for col in range(1, len(student_headers) + 1):
+        ws.column_dimensions[get_column_letter(col)].width = 18
+    for col in range(len(student_headers) + 1, len(headers) + 1):
+        ws.column_dimensions[get_column_letter(col)].width = 25
+
+    return wb
+
+
+@app.get("/api/export/full", tags=["export"])
+def export_full(
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("results.view.all")),
+):
+    """Полная выгрузка: один лист, строки=попытки, колонки=вопросы по порядку."""
+    import logging
+    logger = logging.getLogger(__name__)
+    logger.info(f"=== EXPORT ENDPOINT CALLED ===")
+    logger.info(f"EXPORTS_DIR={EXPORTS_DIR}, exists={EXPORTS_DIR.exists()}")
+    logger.info(f"User: {user.id}, {user.login}")
+    
+    try:
+        wb = _build_export_workbook(db)
+        filename = f"export_{datetime.now():%Y-%m-%d_%H-%M}.xlsx"
+        path = EXPORTS_DIR / filename
+        logger.info(f"Saving to {path}")
+        wb.save(path)
+        logger.info(f"File saved, exists={path.exists()}, size={path.stat().st_size if path.exists() else 0}")
+        return FileResponse(
+            path=path,
+            filename=filename,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        )
+    except Exception as e:
+        logger.error(f"Export error: {e}", exc_info=True)
+        raise
+
+
+@app.get("/api/export/test", tags=["export"])
+def export_test():
+    """Тестовый эндпоинт для проверки."""
+    return {"status": "ok", "message": "Export endpoint is reachable"}
+
+
+# ===========================================================================
 # 13. API: ПОЛЬЗОВАТЕЛИ И АУДИТ (администрирование)
 # ===========================================================================
 
@@ -3327,12 +3491,7 @@ def page_results(attempt_id: int, request: Request, db: Session = Depends(get_db
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Попытка не найдена")
     if attempt.user_id != user.id and not (user.is_admin or user.is_methodist):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Нет доступа к попытке")
-    
-    # DEBUG: check scale ordering
-    print(f"DEBUG page_results: attempt_id={attempt_id}")
-    for r in attempt.scale_results:
-        print(f"DEBUG page_results: scale {r.scale.id} ({r.scale.name}) order_num={r.scale.order_num} raw_score={r.raw_score}")
-    
+
     return render(request, "results.html", user=user, active="results", attempt=attempt)
 
 
