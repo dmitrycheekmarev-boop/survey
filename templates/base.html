@@ -52,6 +52,7 @@
                     {% if user.has_permission('audit.view') %}
                         {{ navlink('/audit', 'Журнал аудита', 'audit') }}
                     {% endif %}
+                    {{ navlink('/backups', 'Бэкапы БД', 'backups') }}
                 {% endif %}
 
             <!-- ДЛЯ СТУДЕНТОВ -->

@@ -56,7 +56,12 @@ import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from decimal import Decimal
+from pathlib import Path
 from typing import Iterable, Optional
+
+import openpyxl
+from openpyxl.styles import Font, Alignment, Border, Side, PatternFill
+from openpyxl.utils import get_column_letter
 
 logger = logging.getLogger(__name__)
 
@@ -3052,6 +3057,273 @@ def my_statistics(db: Session = Depends(get_db), user: User = Depends(get_curren
 
 
 # ===========================================================================
+# EXPORT ENDPOINT
+# ===========================================================================
+
+EXPORTS_DIR = Path(__file__).parent / "exports"
+EXPORTS_DIR.mkdir(exist_ok=True)
+
+
+def _build_export_workbook(db: Session) -> openpyxl.Workbook:
+    """Строит Workbook: один лист, строки=студенты/попытки, колонки=вопросы по порядку во всех тестах."""
+    wb = openpyxl.Workbook()
+
+    # Styles
+    header_font = Font(bold=True, color="FFFFFF")
+    header_fill = PatternFill(start_color="2F5496", end_color="2F5496", fill_type="solid")
+    header_alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    thin_border = Border(
+        left=Side(style="thin"), right=Side(style="thin"),
+        top=Side(style="thin"), bottom=Side(style="thin")
+    )
+
+    def style_header_row(ws, row_num, max_col):
+        for col in range(1, max_col + 1):
+            cell = ws.cell(row=row_num, column=col)
+            cell.font = header_font
+            cell.fill = header_fill
+            cell.alignment = header_alignment
+            cell.border = thin_border
+
+    def style_data_rows(ws, start_row, end_row, max_col):
+        for row in range(start_row, end_row + 1):
+            for col in range(1, max_col + 1):
+                cell = ws.cell(row=row, column=col)
+                cell.border = thin_border
+                cell.alignment = Alignment(vertical="center", wrap_text=True)
+
+    ws = wb.active
+    ws.title = "Export"
+
+    # Собираем все вопросы по порядку: тест -> версия (опубликованная) -> вопросы по order_num
+    test_questions = []  # list of (test_code, test_title, version_no, question)
+    tests = db.query(Test).order_by(Test.id).all()
+    for test in tests:
+        published_versions = [v for v in test.versions if v.is_published]
+        for version in published_versions:
+            questions = sorted(version.questions, key=lambda q: q.order_num)
+            for q in questions:
+                test_questions.append((test.code, test.title, version.version_no, q))
+
+    # Headers: student info + all questions
+    student_headers = [
+        "ID попытки", "Логин", "ФИО",
+        "Код теста", "Название теста", "Версия",
+        "Начало", "Завершено"
+    ]
+    question_headers = [f"{tq[0]}_v{tq[2]}_Q{tq[3].order_num}: {tq[3].code}" for tq in test_questions]
+    headers = student_headers + question_headers
+
+    for col_idx, header in enumerate(headers, 1):
+        ws.cell(row=1, column=col_idx, value=header)
+    style_header_row(ws, 1, len(headers))
+
+    # Data rows: one per completed attempt
+    attempts_all = db.query(Attempt).filter(Attempt.status == AttemptStatus.COMPLETED.value).order_by(Attempt.finished_at).all()
+
+    row = 2
+    for attempt in attempts_all:
+        student = attempt.user
+        # Student info
+        ws.cell(row=row, column=1, value=attempt.id)
+        ws.cell(row=row, column=2, value=student.login)
+        ws.cell(row=row, column=3, value=student.full_name)
+        ws.cell(row=row, column=4, value=attempt.version.test.code)
+        ws.cell(row=row, column=5, value=attempt.version.test.title)
+        ws.cell(row=row, column=6, value=f"v{attempt.version.version_no}")
+        ws.cell(row=row, column=7, value=attempt.started_at.strftime("%Y-%m-%d %H:%M") if attempt.started_at else "")
+        ws.cell(row=row, column=8, value=attempt.finished_at.strftime("%Y-%m-%d %H:%M") if attempt.finished_at else "")
+
+        # Answers for each question
+        answer_map = {a.question_id: a for a in attempt.answers}
+        for qi, tq in enumerate(test_questions):
+            q = tq[3]
+            answer = answer_map.get(q.id)
+            col_idx = 8 + qi + 1  # 1-based
+            if answer:
+                if q.question_type == QuestionType.OPEN_TEXT.value:
+                    val = answer.answer_text or ""
+                else:
+                    opts = []
+                    for link in answer.selected_options:
+                        opt = link.option
+                        if opt.raw_value:
+                            opts.append(opt.raw_value)
+                        else:
+                            opts.append(opt.text)
+                    val = "; ".join(opts)
+            else:
+                val = ""
+            ws.cell(row=row, column=col_idx, value=val)
+
+        row += 1
+
+    style_header_row(ws, 1, len(headers))
+    style_data_rows(ws, 2, row - 1, len(headers))
+
+    # Column widths: 18 for student info, 8 for question columns (6-8 chars for digits)
+    for col in range(1, len(student_headers) + 1):
+        ws.column_dimensions[get_column_letter(col)].width = 18
+    for col in range(len(student_headers) + 1, len(headers) + 1):
+        ws.column_dimensions[get_column_letter(col)].width = 8
+
+    return wb
+
+
+@app.get("/api/export/full", tags=["export"])
+def export_full(
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("results.view.all")),
+):
+    """Полная выгрузка: один лист, строки=попытки, колонки=вопросы по порядку."""
+    import logging
+    logger = logging.getLogger(__name__)
+    logger.info(f"=== EXPORT ENDPOINT CALLED ===")
+    logger.info(f"EXPORTS_DIR={EXPORTS_DIR}, exists={EXPORTS_DIR.exists()}")
+    logger.info(f"User: {user.id}, {user.login}")
+
+    try:
+        wb = _build_export_workbook(db)
+        filename = f"export_{datetime.now():%Y-%m-%d_%H-%M}.xlsx"
+        path = EXPORTS_DIR / filename
+        logger.info(f"Saving to {path}")
+        wb.save(path)
+        logger.info(f"File saved, exists={path.exists()}, size={path.stat().st_size if path.exists() else 0}")
+        from fastapi.responses import FileResponse
+        return FileResponse(
+            path=path,
+            filename=filename,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        )
+    except Exception as e:
+        logger.error(f"Export error: {e}", exc_info=True)
+        raise
+
+
+@app.get("/api/export/test", tags=["export"])
+def export_test():
+    """Тестовый эндпоинт для проверки."""
+    return {"status": "ok", "message": "Export endpoint is reachable"}
+
+
+# ===========================================================================
+# BACKUP MANAGEMENT API
+# ===========================================================================
+
+import os
+import shutil
+from datetime import datetime
+from fastapi.responses import FileResponse
+
+BACKUPS_DIR = Path(__file__).parent / "backups"
+BACKUPS_DIR.mkdir(exist_ok=True)
+
+
+def _list_backups() -> list:
+    """Список всех бэкапов в папке backups."""
+    backups = []
+    for f in BACKUPS_DIR.glob("*.sql*"):
+        stat = f.stat()
+        backups.append({
+            "id": f.stem,
+            "filename": f.name,
+            "size": stat.st_size,
+            "created_at": datetime.fromtimestamp(stat.st_ctime).isoformat(),
+            "download_url": f"/api/backups/{f.stem}/download"
+        })
+    return sorted(backups, key=lambda x: x["created_at"], reverse=True)
+
+
+@app.get("/api/backups", tags=["backups"])
+def list_backups(
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("system.manage")),
+):
+    """Список всех сохранённых бэкапов."""
+    return {"backups": _list_backups()}
+
+
+@app.post("/api/backups", tags=["backups"])
+def create_backup(
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("system.manage")),
+):
+    """Создать новый бэкап БД (pg_dump)."""
+    timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    filename = f"survey_backup_{timestamp}.sql"
+    filepath = BACKUPS_DIR / filename
+    
+    try:
+        import subprocess
+        import os
+        # Определяем рабочую директорию для docker compose
+        # На сервере это /home/deploy/survey, локально - текущая директория проекта
+        project_root = os.environ.get("SURVEY_PROJECT_ROOT", str(Path(__file__).parent))
+        
+        result = subprocess.run([
+            "docker", "compose", "exec", "-T", "db",
+            "pg_dump", "-U", "survey", "survey"
+        ], capture_output=True, text=True, timeout=120, cwd=project_root)
+        
+        if result.returncode != 0:
+            raise HTTPException(500, f"pg_dump failed: {result.stderr}")
+        
+        filepath.write_text(result.stdout)
+        
+        stat = filepath.stat()
+        return {
+            "id": filepath.stem,
+            "filename": filepath.name,
+            "size": stat.st_size,
+            "created_at": datetime.now().isoformat(),
+            "download_url": f"/api/backups/{filepath.stem}/download"
+        }
+    except subprocess.TimeoutExpired:
+        raise HTTPException(500, "pg_dump timeout")
+    except Exception as e:
+        if filepath.exists():
+            filepath.unlink(missing_ok=True)
+        raise HTTPException(500, str(e))
+
+
+@app.get("/api/backups/{backup_id}/download", tags=["backups"])
+def download_backup(
+    backup_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("system.manage")),
+):
+    """Скачать файл бэкапа."""
+    # Ищем файл с любым расширением
+    matches = list(BACKUPS_DIR.glob(f"{backup_id}.*"))
+    if not matches:
+        raise HTTPException(404, "Backup not found")
+    
+    filepath = matches[0]
+    return FileResponse(
+        path=filepath,
+        filename=filepath.name,
+        media_type="application/sql"
+    )
+
+
+@app.delete("/api/backups/{backup_id}", tags=["backups"])
+def delete_backup(
+    backup_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("system.manage")),
+):
+    """Удалить бэкап."""
+    matches = list(BACKUPS_DIR.glob(f"{backup_id}.*"))
+    if not matches:
+        raise HTTPException(404, "Backup not found")
+    
+    for f in matches:
+        f.unlink(missing_ok=True)
+    
+    return {"status": "deleted", "id": backup_id}
+
+
+# ===========================================================================
 # 13. API: ПОЛЬЗОВАТЕЛИ И АУДИТ (администрирование)
 # ===========================================================================
 
@@ -3454,6 +3726,17 @@ def page_students(request: Request, db: Session = Depends(get_db)):
     return render(request, "students.html", user=user, active="students", students=students)
 
 
+@app.get("/backups", tags=["pages"], include_in_schema=False)
+def page_backups(request: Request, db: Session = Depends(get_db)):
+    """Страница управления бэкапами (админ)."""
+    user = _session_user(request, db)
+    if not user:
+        return RedirectResponse("/login", status_code=status.HTTP_302_FOUND)
+    if not user.is_admin:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Доступно только администратору")
+    return render(request, "backups.html", user=user, active="backups")
+
+
 # ===========================================================================
 # Точка входа для прямого запуска
 # ===========================================================================
@@ -3462,4 +3745,5 @@ if __name__ == "__main__":  # pragma: no cover
     import uvicorn
 
     uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
+
 
