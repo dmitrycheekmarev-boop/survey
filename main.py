@@ -3090,82 +3090,197 @@ def _build_export_workbook(db: Session) -> openpyxl.Workbook:
             for col in range(1, max_col + 1):
                 cell = ws.cell(row=row, column=col)
                 cell.border = thin_border
-                cell.alignment = Alignment(vertical="center", wrap_text=True)
+                # Без переноса: длинный ответ не растягивает строку, а скрывается за краем колонки
+                cell.alignment = Alignment(vertical="center", wrap_text=False)
 
     ws = wb.active
-    ws.title = "Export"
+    ws.title = "Прохождения"
 
-    # Собираем все вопросы по порядку: тест -> версия (опубликованная) -> вопросы по order_num
-    test_questions = []  # list of (test_code, test_title, version_no, question)
-    tests = db.query(Test).order_by(Test.id).all()
-    for test in tests:
-        published_versions = [v for v in test.versions if v.is_published]
-        for version in published_versions:
-            questions = sorted(version.questions, key=lambda q: q.order_num)
-            for q in questions:
-                test_questions.append((test.code, test.title, version.version_no, q))
-
-    # Headers: student info + all questions
-    student_headers = [
-        "ID попытки", "Логин", "ФИО",
-        "Код теста", "Название теста", "Версия",
-        "Начало", "Завершено"
+    # Палитра цветов по тестам: у каждой (тест, версия) своя заливка заголовков
+    PALETTE = [
+        "2F5496", "548235", "BF8F00", "833C0B", "7030A0", "C55A11",
+        "385723", "7F6000", "375623", "843C0C", "4F81BD", "9BBB59",
+        "806000", "BFBFBF", "595959", "243F60", "76933C", "D99694",
+        "948A54", "66423A", "403152", "772C2A", "274E13", "7F5200",
     ]
-    question_headers = [f"{tq[0]}_v{tq[2]}_Q{tq[3].order_num}: {tq[3].code}" for tq in test_questions]
-    headers = student_headers + question_headers
 
-    for col_idx, header in enumerate(headers, 1):
-        ws.cell(row=1, column=col_idx, value=header)
-    style_header_row(ws, 1, len(headers))
+    # Группы колонок: по каждому тесту — ТОЛЬКО последняя опубликованная версия
+    # (вопросы + шкалы этой версии; баллы по шкалам идут после её вопросов)
+    test_questions = []  # плоский список вопросов для данных
+    groups = []  # (test, version_no, color, questions, scales)
+    tests = db.query(Test).order_by(Test.id).all()
+    color_idx = 0
+    for test in tests:
+        published = [v for v in test.versions if v.is_published and v.questions]
+        if not published:
+            continue
+        version = max(published, key=lambda v: v.version_no)
+        questions = sorted(version.questions, key=lambda q: q.order_num)
+        scales = sorted(version.scales, key=lambda s: s.order_num)
+        color = PALETTE[color_idx % len(PALETTE)]
+        color_idx += 1
+        groups.append((test, version.version_no, color, questions, scales))
+        for q in questions:
+            test_questions.append((test.code, test.title, version.version_no, q))
 
-    # Data rows: one per completed attempt
-    attempts_all = db.query(Attempt).filter(Attempt.status == AttemptStatus.COMPLETED.value).order_by(Attempt.finished_at).all()
+    # Инфо-колонки слева: студент + пустой шаблон личных данных (заполняется вручную в Excel)
+    student_headers = [
+        "Логин", "ФИО",
+        "Дата рождения",
+        "Пол",
+        "Номер группы",
+        "Состав семьи",
+        "Категория семьи",
+        "Жилищные условия",
+        "Материальная обеспеченность семьи (прожиточный минимум на 1 члена семьи)",
+        "Мать — уровень образования",
+        "Отец — уровень образования",
+        "Родители — дополнительные сведения",
+        "Особенности здоровья",
+        "Средний балл аттестата",
+        "Результат проверочной работы 1",
+        "Результат проверочной работы 2",
+        "Результат проверочной работы 3",
+        "Результат проверочной работы 4",
+        "Результат проверочной работы 5",
+        "Результат проверочной работы 6",
+    ]
+    n_info = len(student_headers)
 
-    row = 2
-    for attempt in attempts_all:
-        student = attempt.user
-        # Student info
-        ws.cell(row=row, column=1, value=attempt.id)
-        ws.cell(row=row, column=2, value=student.login)
-        ws.cell(row=row, column=3, value=student.full_name)
-        ws.cell(row=row, column=4, value=attempt.version.test.code)
-        ws.cell(row=row, column=5, value=attempt.version.test.title)
-        ws.cell(row=row, column=6, value=f"v{attempt.version.version_no}")
-        ws.cell(row=row, column=7, value=attempt.started_at.strftime("%Y-%m-%d %H:%M") if attempt.started_at else "")
-        ws.cell(row=row, column=8, value=attempt.finished_at.strftime("%Y-%m-%d %H:%M") if attempt.finished_at else "")
+    # Ряд 1: групповые заголовки (название теста) слиты по своим вопросам, своим цветом
+    for col_idx in range(1, n_info + 1):
+        c = ws.cell(row=1, column=col_idx, value=None)
+        c.fill = PatternFill(start_color="D9D9D9", end_color="D9D9D9", fill_type="solid")
+        c.border = thin_border
+    col = n_info + 1
+    for test, version_no, color, questions, scales in groups:
+        start_col = col
+        end_col = col + len(questions) + len(scales) - 1
+        group_fill = PatternFill(start_color=color, end_color=color, fill_type="solid")
+        c = ws.cell(row=1, column=start_col, value=f"{test.title} · версия {version_no}")
+        c.font = header_font
+        c.fill = group_fill
+        c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        c.border = thin_border
+        if end_col > start_col:
+            ws.merge_cells(start_row=1, start_column=start_col, end_row=1, end_column=end_col)
+            for cc in range(start_col + 1, end_col + 1):
+                mc = ws.cell(row=1, column=cc)
+                mc.fill = group_fill
+                mc.border = thin_border
+        col = end_col + 1
 
-        # Answers for each question
-        answer_map = {a.question_id: a for a in attempt.answers}
-        for qi, tq in enumerate(test_questions):
-            q = tq[3]
-            answer = answer_map.get(q.id)
-            col_idx = 8 + qi + 1  # 1-based
-            if answer:
-                if q.question_type == QuestionType.OPEN_TEXT.value:
-                    val = answer.answer_text or ""
+    # Ряд 2: заголовки инфо-колонок + ТЕКСТ вопроса в каждой колонке (цветом своего теста)
+    for col_idx, header in enumerate(student_headers, 1):
+        c = ws.cell(row=2, column=col_idx, value=header)
+        c.font = header_font
+        c.fill = header_fill
+        c.alignment = header_alignment
+        c.border = thin_border
+    col = n_info + 1
+    for test, version_no, color, questions, scales in groups:
+        group_fill = PatternFill(start_color=color, end_color=color, fill_type="solid")
+        for q in questions:
+            q_text = " ".join((q.text or "").split())[:500]
+            c = ws.cell(row=2, column=col, value=q_text)
+            c.font = header_font
+            c.fill = group_fill
+            c.alignment = header_alignment
+            c.border = thin_border
+            col += 1
+        # После вопросов теста — колонки баллов по его шкалам (тот же цвет теста)
+        for s in scales:
+            c = ws.cell(row=2, column=col, value=f"Балл: {s.name}")
+            c.font = header_font
+            c.fill = group_fill
+            c.alignment = header_alignment
+            c.border = thin_border
+            col += 1
+    ws.row_dimensions[1].height = 30
+    ws.row_dimensions[2].height = 165
+
+    # Строки данных: ОДНА строка на студента. По каждому тесту берётся его последняя
+    # завершённая попытка (по finished_at); ответы и баллы — только из неё.
+    attempts_all = db.query(Attempt).filter(Attempt.status == AttemptStatus.COMPLETED.value).all()
+
+    def _attempt_time(a):
+        return a.finished_at or a.started_at or datetime.min
+
+    # student_id -> {test_id: последняя завершённая попытка}
+    latest_by_student = {}
+    for a in attempts_all:
+        if not a.user or not a.version:
+            continue
+        per_test = latest_by_student.setdefault(a.user.id, {})
+        cur = per_test.get(a.version.test_id)
+        if cur is None or (_attempt_time(a), a.id) > (_attempt_time(cur), cur.id):
+            per_test[a.version.test_id] = a
+
+    student_rows = []
+    for student_id, per_test in latest_by_student.items():
+        any_attempt = next(iter(per_test.values()))
+        student_rows.append((any_attempt.user, per_test))
+    student_rows.sort(key=lambda up: (((up[0].full_name or up[0].login or "")), (up[0].login or "")))
+
+    row = 3
+    for student, per_test in student_rows:
+        # Инфо: Логин, ФИО заполнены; шаблон личных данных — пустые ячейки (колонки 3..n_info)
+        ws.cell(row=row, column=1, value=student.login)
+        ws.cell(row=row, column=2, value=student.full_name)
+        # (остальные инфо-колонки остаются пустыми — шаблон для ручного заполнения)
+
+        col = n_info + 1
+        for test, version_no, color, questions, scales in groups:
+            attempt = per_test.get(test.id)
+            # Ответы — только если выбранная попытка именно этой (последней опубликованной) версии
+            answer_map = {}
+            scale_map = {}
+            if attempt is not None and attempt.version_id is not None:
+                # версия попытки должна совпадать с версией группы: сверяем по id вопросов ниже через answer_map
+                answer_map = {a.question_id: a for a in attempt.answers}
+                scale_map = {r.scale_id: r for r in attempt.scale_results}
+            for q in questions:
+                answer = answer_map.get(q.id)
+                if answer:
+                    if q.question_type == QuestionType.OPEN_TEXT.value:
+                        val = answer.answer_text or ""
+                    else:
+                        opts = []
+                        for link in answer.selected_options:
+                            opt = link.option
+                            if opt.raw_value:
+                                opts.append(opt.raw_value)
+                            else:
+                                opts.append(opt.text)
+                        val = "; ".join(opts)
                 else:
-                    opts = []
-                    for link in answer.selected_options:
-                        opt = link.option
-                        if opt.raw_value:
-                            opts.append(opt.raw_value)
-                        else:
-                            opts.append(opt.text)
-                    val = "; ".join(opts)
-            else:
-                val = ""
-            ws.cell(row=row, column=col_idx, value=val)
+                    val = ""
+                ws.cell(row=row, column=col, value=val)
+                col += 1
+            # Баллы по шкалам из той же попытки (raw_score)
+            for s in scales:
+                res = scale_map.get(s.id) if attempt is not None else None
+                if res is not None and res.raw_score is not None:
+                    ws.cell(row=row, column=col, value=float(res.raw_score))
+                col += 1
 
         row += 1
 
-    style_header_row(ws, 1, len(headers))
-    style_data_rows(ws, 2, row - 1, len(headers))
+    n_cols = n_info + len(test_questions) + sum(len(g[4]) for g in groups)
+    style_data_rows(ws, 3, row - 1, n_cols)
 
-    # Column widths: 18 for student info, 8 for question columns (6-8 chars for digits)
-    for col in range(1, len(student_headers) + 1):
-        ws.column_dimensions[get_column_letter(col)].width = 18
-    for col in range(len(student_headers) + 1, len(headers) + 1):
-        ws.column_dimensions[get_column_letter(col)].width = 8
+    # Ширины: ФИО — обычная (18), шаблон личных данных — 4 символа, ответы и баллы — 10 символов.
+    # В ячейках данных перенос отключён: длинный ответ не растягивает высоту строки,
+    # а визуально обрезается краем колонки (полное значение остаётся в ячейке).
+    for col_idx, header_name in enumerate(student_headers, 1):
+        ws.column_dimensions[get_column_letter(col_idx)].width = 18 if header_name == "ФИО" else 4
+    for col in range(n_info + 1, n_cols + 1):
+        ws.column_dimensions[get_column_letter(col)].width = 10
+
+    # Заморозка инфо-колонок и двух строк заголовков + фильтр по строке заголовков вопросов
+    ws.freeze_panes = f"{get_column_letter(n_info + 1)}3"
+    if n_cols > n_info:
+        ws.auto_filter.ref = f"A2:{get_column_letter(n_cols)}2"
 
     return wb
 
@@ -3175,25 +3290,25 @@ def export_full(
     db: Session = Depends(get_db),
     user: User = Depends(require_permission("results.view.all")),
 ):
-    """Полная выгрузка: один лист, строки=попытки, колонки=вопросы по порядку."""
+    """Полная выгрузка ответов: один лист, строки=попытки, колонки=вопросы по порядку.
+    Файл собирается в памяти и отдаётся прямо в браузер скачавшего — на сервере не хранится."""
+    import io
     import logging
+    from fastapi.responses import StreamingResponse
     logger = logging.getLogger(__name__)
-    logger.info(f"=== EXPORT ENDPOINT CALLED ===")
-    logger.info(f"EXPORTS_DIR={EXPORTS_DIR}, exists={EXPORTS_DIR.exists()}")
-    logger.info(f"User: {user.id}, {user.login}")
+    logger.info(f"Export full requested by user {user.id} ({user.login})")
 
     try:
         wb = _build_export_workbook(db)
         filename = f"export_{datetime.now():%Y-%m-%d_%H-%M}.xlsx"
-        path = EXPORTS_DIR / filename
-        logger.info(f"Saving to {path}")
-        wb.save(path)
-        logger.info(f"File saved, exists={path.exists()}, size={path.stat().st_size if path.exists() else 0}")
-        from fastapi.responses import FileResponse
-        return FileResponse(
-            path=path,
-            filename=filename,
-            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        buf = io.BytesIO()
+        wb.save(buf)
+        buf.seek(0)
+        logger.info(f"Export workbook built in memory: {len(buf.getvalue())} bytes")
+        return StreamingResponse(
+            buf,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
     except Exception as e:
         logger.error(f"Export error: {e}", exc_info=True)
@@ -3204,6 +3319,92 @@ def export_full(
 def export_test():
     """Тестовый эндпоинт для проверки."""
     return {"status": "ok", "message": "Export endpoint is reachable"}
+
+
+def _list_excel_exports() -> list:
+    """Список сформированных Excel-выгрузок прохождений (файлы excel_passages_*.xlsx в backups/)."""
+    exports = []
+    for f in sorted(BACKUPS_DIR.glob("excel_passages_*.xlsx"), key=lambda p: p.stat().st_mtime, reverse=True):
+        stat = f.stat()
+        exports.append({
+            "id": f.stem,
+            "filename": f.name,
+            "size": stat.st_size,
+            "created_at": datetime.fromtimestamp(stat.st_ctime).isoformat(),
+            "download_url": f"/api/excel-backups/{f.stem}/download",
+        })
+    return exports
+
+
+@app.get("/api/excel-backups", tags=["export"])
+def list_excel_exports(
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("system.manage")),
+):
+    """Список Excel-выгрузок прохождений для страницы бэкапов."""
+    return {"excel_backups": _list_excel_exports()}
+
+
+@app.post("/api/excel-backups", tags=["export"], status_code=status.HTTP_201_CREATED)
+def create_excel_backup(
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("system.manage")),
+):
+    """Сформировать Excel-выгрузку прохождений студентов и сохранить её в backups/.
+
+    Формат: строки — студенты (по одной завершённой попытке), колонки — вопросы тестов;
+    заголовки вопросов раскрашены по тестам, инфо-колонки на русском.
+    После создания выгрузка появляется на странице бэкапов со своей кнопкой скачивания."""
+    import logging
+    logger = logging.getLogger(__name__)
+    logger.info(f"Excel passages backup requested by user {user.id} ({user.login})")
+    wb = _build_export_workbook(db)
+    filename = f"excel_passages_{datetime.now():%Y-%m-%d_%H-%M-%S}.xlsx"
+    path = BACKUPS_DIR / filename
+    wb.save(path)
+    stat = path.stat()
+    logger.info(f"Excel passages backup saved: {path} ({stat.st_size} bytes)")
+    return {
+        "id": path.stem,
+        "filename": filename,
+        "size": stat.st_size,
+        "created_at": datetime.fromtimestamp(stat.st_ctime).isoformat(),
+        "download_url": f"/api/excel-backups/{path.stem}/download",
+    }
+
+
+@app.get("/api/excel-backups/{export_id}/download", tags=["export"])
+def download_excel_backup(
+    export_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("system.manage")),
+):
+    """Скачать конкретную сформированную Excel-выгрузку файлом на компьютер."""
+    from fastapi.responses import FileResponse
+    matches = list(BACKUPS_DIR.glob(f"{export_id}.*"))
+    if not matches:
+        raise HTTPException(404, "Excel backup not found")
+    filepath = matches[0]
+    return FileResponse(
+        path=filepath,
+        filename=filepath.name,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+
+
+@app.delete("/api/excel-backups/{export_id}", tags=["export"])
+def delete_excel_backup(
+    export_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("system.manage")),
+):
+    """Удалить сформированную Excel-выгрузку."""
+    matches = list(BACKUPS_DIR.glob(f"{export_id}.*"))
+    if not matches:
+        raise HTTPException(404, "Excel backup not found")
+    for f in matches:
+        f.unlink(missing_ok=True)
+    return {"status": "deleted", "id": export_id}
 
 
 # ===========================================================================
@@ -3248,7 +3449,7 @@ def create_backup(
     db: Session = Depends(get_db),
     user: User = Depends(require_permission("system.manage")),
 ):
-    """Создать новый бэкап БД (pg_dump)."""
+    """Создать новый бэкап БД (pg_dump для PostgreSQL, sqlite3 dump для SQLite)."""
     timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
     filename = f"survey_backup_{timestamp}.sql"
     filepath = BACKUPS_DIR / filename
@@ -3256,19 +3457,60 @@ def create_backup(
     try:
         import subprocess
         import os
-        # Определяем рабочую директорию для docker compose
-        # На сервере это /home/deploy/survey, локально - текущая директория проекта
-        project_root = os.environ.get("SURVEY_PROJECT_ROOT", str(Path(__file__).parent))
+        from database import DB_DIALECT
+        import logging
+        logger = logging.getLogger(__name__)
         
-        result = subprocess.run([
-            "docker", "compose", "exec", "-T", "db",
-            "pg_dump", "-U", "survey", "survey"
-        ], capture_output=True, text=True, timeout=120, cwd=project_root)
+        logger.info(f"Creating backup, DB_DIALECT = {DB_DIALECT}")
         
-        if result.returncode != 0:
-            raise HTTPException(500, f"pg_dump failed: {result.stderr}")
-        
-        filepath.write_text(result.stdout)
+        # Определяем тип БД и создаём соответствующий дамп
+        if DB_DIALECT == "postgresql":
+            logger.info("Using pg_dump for PostgreSQL")
+            # pg_dump напрямую (без docker compose exec): хост/порт/юзер/база из env.
+            # Работает локально (нативный PG или контейнер БД с проброшенным портом)
+            # и на сервере (надо, чтобы в образе приложения был postgresql-client).
+            import shutil
+            pg_dump = shutil.which("pg_dump") or shutil.which("pg_dump.exe")
+            if not pg_dump:
+                # Windows: ищем установленный PostgreSQL в стандартной папке
+                import glob as _glob
+                candidates = sorted(_glob.glob("C:/Program Files/PostgreSQL/*/bin/pg_dump.exe"))
+                pg_dump = candidates[-1] if candidates else None
+            if not pg_dump:
+                raise HTTPException(500, "pg_dump не найден: установите postgresql-client или добавьте PostgreSQL/bin в PATH")
+
+            pg_env = dict(os.environ)
+            if os.getenv("DB_PASSWORD"):
+                pg_env["PGPASSWORD"] = os.environ["DB_PASSWORD"]
+            result = subprocess.run([
+                pg_dump,
+                "-h", os.environ.get("DB_HOST", "127.0.0.1"),
+                "-p", os.environ.get("DB_PORT", "5432"),
+                "-U", os.environ.get("DB_USER", "postgres"),
+                os.environ.get("DB_NAME", "postgres"),
+            ], capture_output=True, text=True, timeout=120, env=pg_env)
+
+            if result.returncode != 0:
+                raise HTTPException(500, f"pg_dump failed: {result.stderr}")
+
+            filepath.write_text(result.stdout, encoding="utf-8")
+
+        elif DB_DIALECT == "sqlite":
+            logger.info("Using sqlite3 iterdump for SQLite")
+            # Дамп через stdlib sqlite3 — без внешней утилиты sqlite3 и её PATH
+            import sqlite3 as _sqlite3
+            from database import get_settings
+            sqlite_path = get_settings().sqlite_path
+            _conn = _sqlite3.connect(sqlite_path)
+            try:
+                with filepath.open("w", encoding="utf-8") as _f:
+                    for _line in _conn.iterdump():
+                        _f.write(_line + "\n")
+            finally:
+                _conn.close()
+            
+        else:
+            raise HTTPException(500, f"Unsupported database dialect: {DB_DIALECT}")
         
         stat = filepath.stat()
         return {
@@ -3279,7 +3521,7 @@ def create_backup(
             "download_url": f"/api/backups/{filepath.stem}/download"
         }
     except subprocess.TimeoutExpired:
-        raise HTTPException(500, "pg_dump timeout")
+        raise HTTPException(500, "Dump timeout")
     except Exception as e:
         if filepath.exists():
             filepath.unlink(missing_ok=True)
@@ -3734,7 +3976,7 @@ def page_backups(request: Request, db: Session = Depends(get_db)):
         return RedirectResponse("/login", status_code=status.HTTP_302_FOUND)
     if not user.is_admin:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Доступно только администратору")
-    return render(request, "backups.html", user=user, active="backups")
+    return render(request, "backups.html", user=user, active="backups", backups=_list_backups(), excel_backups=_list_excel_exports())
 
 
 # ===========================================================================

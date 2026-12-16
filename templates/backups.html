@@ -8,6 +8,7 @@
         <h2 class="text-xl font-bold">Список бэкапов</h2>
         <button onclick="createBackup()" class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded">Создать бэкап</button>
     </div>
+    <p class="text-sm text-gray-500 mb-4">SQL-бэкап — для восстановления базы. Для анализа прохождений ниже формируются Excel-выгрузки.</p>
     
     {% if backups|length == 0 %}
     <p class="text-gray-500 text-center py-8">Бэкапов пока нет. Нажмите «Создать бэкап».</p>
@@ -31,6 +32,43 @@
                     <td class="px-4 py-3 text-sm">
                         <a href="{{ b.download_url }}" class="text-blue-600 hover:underline mr-3">Скачать</a>
                         <button onclick="deleteBackup('{{ b.id }}')" class="text-red-600 hover:underline">Удалить</button>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    {% endif %}
+</div>
+
+<div class="card p-6 mb-6">
+    <div class="flex justify-between items-center mb-4">
+        <h2 class="text-xl font-bold">Excel-выгрузки прохождений</h2>
+        <button onclick="createExcelBackup()" class="bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded">Сформировать выгрузку</button>
+    </div>
+    <p class="text-sm text-gray-500 mb-4">Формат: одна строка на студента (по каждому тесту — последняя завершённая попытка), слева — студент и пустой шаблон личных данных, далее вопросы тестов с баллами по шкалам после вопросов каждого теста. Заголовки раскрашены по тестам, название теста — в верхней строке, заголовок столбца — текст вопроса. Каждая выгрузка скачивается отдельно кнопкой в своей строке — файл уходит на ваш компьютер.</p>
+
+    {% if excel_backups|length == 0 %}
+    <p class="text-gray-500 text-center py-8">Выгрузок пока нет. Нажмите «Сформировать выгрузку».</p>
+    {% else %}
+    <div class="overflow-x-auto">
+        <table class="min-w-full divide-y divide-gray-200">
+            <thead class="bg-gray-50">
+                <tr>
+                    <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Дата</th>
+                    <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Файл</th>
+                    <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Размер</th>
+                    <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Действия</th>
+                </tr>
+            </thead>
+            <tbody class="bg-white divide-y divide-gray-200" id="excel-backups-tbody">
+                {% for b in excel_backups %}
+                <tr id="excel-backup-{{ b.id }}">
+                    <td class="px-4 py-3 text-sm text-gray-900">{{ b.created_at[:19].replace('T', ' ') }}</td>
+                    <td class="px-4 py-3 text-sm text-gray-900 font-mono">{{ b.filename }}</td>
+                    <td class="px-4 py-3 text-sm text-gray-900">{{ (b.size / 1024)|round(1) }} KB</td>
+                    <td class="px-4 py-3 text-sm">
+                        <a href="{{ b.download_url }}" class="text-green-700 font-medium hover:underline mr-3">Скачать</a>
+                        <button onclick="deleteExcelBackup('{{ b.id }}')" class="text-red-600 hover:underline">Удалить</button>
                     </td>
                 </tr>
                 {% endfor %}
@@ -66,6 +104,34 @@ async function deleteBackup(id) {
         const res = await fetch('/api/backups/' + id, { method: 'DELETE', credentials: 'include' });
         if (!res.ok) throw new Error(await res.text());
         document.getElementById('backup-' + id).remove();
+    } catch (e) {
+        alert('Ошибка: ' + e.message);
+    }
+}
+async function createExcelBackup() {
+    const btn = event.target;
+    btn.disabled = true;
+    btn.textContent = 'Формирование...';
+    try {
+        const res = await fetch('/api/excel-backups', { method: 'POST', credentials: 'include' });
+        if (!res.ok) throw new Error(await res.text());
+        const backup = await res.json();
+        alert('Выгрузка сформирована: ' + backup.filename);
+        location.reload();
+    } catch (e) {
+        alert('Ошибка: ' + e.message);
+    } finally {
+        btn.disabled = false;
+        btn.textContent = 'Сформировать выгрузку';
+    }
+}
+
+async function deleteExcelBackup(id) {
+    if (!confirm('Удалить эту выгрузку?')) return;
+    try {
+        const res = await fetch('/api/excel-backups/' + id, { method: 'DELETE', credentials: 'include' });
+        if (!res.ok) throw new Error(await res.text());
+        document.getElementById('excel-backup-' + id).remove();
     } catch (e) {
         alert('Ошибка: ' + e.message);
     }
